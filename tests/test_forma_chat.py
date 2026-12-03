@@ -16,6 +16,14 @@
 # JSON error body) is clamped BEFORE the send; a lane
 # reporting no capacity keeps the setting whole; and a
 # refusing lane's own error words ride the refusal line.
+# The window fixtures (v0.4.10) cover the capacity read
+# as what it is — the model's whole context window,
+# validated prompt + completion (the founder's box:
+# window 4096, prompt 761, completion 4096, refused):
+# the completion budget is what the prompt leaves, a
+# prompt that leaves less than the floor refuses with
+# ZERO ask POSTs, and a grown re-sent thread is named
+# as the overflow's cause with its share in tokens.
 # QML device rendering is UNVERIFIED (no QML
 # runtime here), as with the rest of this plugin.
 #
@@ -652,6 +660,22 @@ class TalkServingTests(LaneServerCase):
         self.assertEqual(self.probe()["tessera"], lane)
 
 
+def estimate_tokens(messages):
+    """bin/forma-chat's prompt estimator, replicated: the
+    serialized messages' length over the named constant
+    PROMPT_CHARS_PER_TOKEN = 4 (the budget fixtures assert
+    the recorded arithmetic against the bodies the lane
+    actually received, so the replication is the check)."""
+    serialized = json.dumps(messages, ensure_ascii=False)
+    return -(-len(serialized) // 4)
+
+
+# The window arithmetic's named constants, as forma-chat
+# states them (WINDOW_MARGIN_TOKENS / COMPLETION_FLOOR).
+WINDOW_MARGIN = 64
+COMPLETION_FLOOR = 256
+
+
 class CappedLaneMixin:
     """A lane with a stated per-request token cap: when
     report_cap is set, the models payload reports the cap
@@ -709,29 +733,41 @@ class FakeTesseraSilentCap(CappedLaneMixin, FakeTessera):
 
 
 class BudgetClampTests(LaneServerCase):
-    """Fixture: the lane reports a capacity on its model
-    card and 400s any ask above it. The ask must succeed
-    by clamping BEFORE the send: the turn goes out at the
-    lane's capacity, and the budget rides the events and
-    the persisted record."""
+    """Fixture (the 0.4.6 fixture, updated to the window
+    arithmetic): the lane reports a capacity on its model
+    card — read since v0.4.10 as the model's whole context
+    window — and 400s any per-request max_tokens above it.
+    The ask must succeed by doing the window arithmetic
+    BEFORE the send: the completion budget is what the
+    prompt leaves in the window (capacity − prompt
+    estimate − margin), never the capacity whole, and the
+    budget rides the events and the persisted record."""
 
     handler = FakeTesseraCapped
 
     def test_ask_clamps_to_reported_capacity(self):
         events = self.chat_events("ask", "anyone there")
         self.assertEqual(events[0]["event"], "meta")
-        budget = {"setting": 8192, "effective": 1024,
-                  "capacity": 1024}
-        self.assertEqual(events[0]["budget"], budget)
-        self.assertEqual(events[-1]["event"], "done")
-        self.assertEqual(events[-1]["budget"], budget)
+        budget = events[0]["budget"]
+        self.assertEqual(budget["setting"], 8192)
+        self.assertEqual(budget["capacity"], 1024)
+        self.assertEqual(budget["threadEstimate"], 0)
         # One talk exchange (32, under the cap), then the
-        # turn — sent at the clamped budget, never at 8192.
+        # turn — sent at the window-arithmetic budget,
+        # never at 8192 and never at the capacity whole.
         self.assertEqual(len(FakeTessera.bodies), 2)
         self.assertEqual(FakeTessera.bodies[0]["max_tokens"],
                          32)
+        prompt_estimate = estimate_tokens(
+            FakeTessera.bodies[1]["messages"])
+        self.assertEqual(budget["promptEstimate"],
+                         prompt_estimate)
+        self.assertEqual(budget["effective"],
+                         1024 - prompt_estimate - WINDOW_MARGIN)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["budget"], budget)
         self.assertEqual(FakeTessera.bodies[1]["max_tokens"],
-                         1024)
+                         budget["effective"])
         # The lane block is the talk check's, unchanged,
         # and full-block probe parity still holds.
         self.assertEqual(events[0]["tessera"]["state"],
@@ -753,9 +789,17 @@ class NoCapacityBudgetTests(LaneServerCase):
     def test_no_capacity_keeps_the_setting_whole(self):
         events = self.chat_events("ask", "anyone there")
         self.assertEqual(events[0]["event"], "meta")
-        self.assertEqual(events[0]["budget"],
-                         {"setting": 8192, "effective": 8192,
-                          "capacity": None})
+        budget = events[0]["budget"]
+        self.assertEqual(budget["setting"], 8192)
+        self.assertEqual(budget["effective"], 8192)
+        self.assertIsNone(budget["capacity"])
+        # No window to do arithmetic against — but the
+        # prompt estimate is still recorded, against the
+        # messages as actually sent.
+        self.assertEqual(budget["promptEstimate"],
+                         estimate_tokens(
+                             FakeTessera.bodies[1]["messages"]))
+        self.assertEqual(budget["threadEstimate"], 0)
         self.assertEqual(events[-1]["event"], "done")
         self.assertEqual(FakeTessera.bodies[1]["max_tokens"],
                          8192)
@@ -786,6 +830,201 @@ class ServerWordsTests(LaneServerCase):
             b["max_tokens"] in (32, 8192)
             for b in FakeTessera.bodies))
         self.assertEqual(self.thread_items(), [])
+
+
+class WindowLaneMixin:
+    """A lane with the founder's box's exact validation:
+    the model card reports max_model_len = the window, and
+    a POST is refused 400 when prompt + completion exceeds
+    the window — the prompt counted from the messages as
+    received (content chars over the same 4 chars/token),
+    the refusal in the server's own sentence. This is the
+    shape that defeated the v0.4.6 clamp: a completion
+    clamped to the window whole still overflows by the
+    prompt's size."""
+
+    window = 4096
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            FakeTessera.gets.append(self.path)
+            self._send_json({"data": [{
+                "id": "fake-model-1",
+                "max_model_len": self.window}]})
+            return
+        FakeTessera.do_GET(self)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        body = json.loads(raw or b"{}")
+        chars = sum(len(m.get("content") or "")
+                    for m in body.get("messages") or [])
+        prompt_tokens = -(-chars // 4)
+        completion = body.get("max_tokens") or 0
+        if prompt_tokens + completion > self.window:
+            FakeTessera.bodies.append(body)
+            payload = {"error": {
+                "message": "This model's maximum context "
+                           "length is %d tokens. However, you "
+                           "requested %d tokens (%d in the "
+                           "messages, %d in the completion). "
+                           "Please reduce the length of the "
+                           "messages or completion."
+                           % (self.window,
+                              prompt_tokens + completion,
+                              prompt_tokens, completion),
+                "type": "invalid_request_error"}}
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.rfile = io.BytesIO(raw)
+        FakeTessera.do_POST(self)
+
+
+class FakeTesseraWindow(WindowLaneMixin, FakeTessera):
+    """The box's lane: window 4096."""
+
+
+class FakeTesseraWindowSmall(WindowLaneMixin, FakeTessera):
+    """A window too small for this surface's own prompt."""
+
+    window = 768
+
+
+class WindowBudgetTests(LaneServerCase):
+    """Fixture: the box's configuration — window 4096, the
+    setting at 32768. The ask succeeds because the
+    completion budget is computed against what the prompt
+    leaves: effective = window − prompt estimate −
+    margin, recorded in the budget on meta / done / the
+    thread record."""
+
+    handler = FakeTesseraWindow
+
+    def test_window_arithmetic_fits_prompt_and_completion(self):
+        state = os.path.join(BIN, "forma-state")
+        self.sh(state, "set", "chatMaxTokens", "32768")
+        events = self.chat_events("ask", "create the empire "
+                                        "state building")
+        self.assertEqual(events[0]["event"], "meta")
+        budget = events[0]["budget"]
+        self.assertEqual(budget["setting"], 32768)
+        self.assertEqual(budget["capacity"], 4096)
+        self.assertEqual(budget["threadEstimate"], 0)
+        # The talk exchange, then the turn at the computed
+        # budget — the lane's prompt+completion validation
+        # never fires.
+        self.assertEqual(len(FakeTessera.bodies), 2)
+        turn = FakeTessera.bodies[1]
+        prompt_estimate = estimate_tokens(turn["messages"])
+        self.assertEqual(budget["promptEstimate"],
+                         prompt_estimate)
+        self.assertEqual(budget["effective"],
+                         4096 - prompt_estimate - WINDOW_MARGIN)
+        self.assertEqual(turn["max_tokens"],
+                         budget["effective"])
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["budget"], budget)
+        with open(os.path.join(self.state_dir,
+                               "chat-thread.jsonl")) as fh:
+            record = json.loads(fh.readline())
+        self.assertEqual(record["body"]["budget"], budget)
+
+
+class SmallWindowRefusalTests(LaneServerCase):
+    """Fixture: a window the surface's own prompt alone
+    nearly fills — less than the completion floor remains.
+    The ask refuses BEFORE any send: the only POST the
+    lane ever sees is the talk check's, and the reason
+    carries the numbers."""
+
+    handler = FakeTesseraWindowSmall
+
+    def test_prompt_alone_refuses_pre_send(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        budget = events[0]["budget"]
+        self.assertEqual(budget["capacity"], 768)
+        self.assertGreater(budget["promptEstimate"],
+                           768 - WINDOW_MARGIN - COMPLETION_FLOOR)
+        message = events[0]["message"]
+        self.assertIn("~%d tokens of this model's 768-token "
+                      "window" % budget["promptEstimate"],
+                      message)
+        self.assertIn("nothing useful remains", message)
+        # Zero ask POSTs: the talk exchange is the lane's
+        # only POST, and no thread record was written.
+        self.assertEqual(len(FakeTessera.bodies), 1)
+        self.assertEqual(FakeTessera.bodies[0]["max_tokens"],
+                         32)
+        self.assertEqual(self.thread_items(), [])
+
+
+class ThreadOverflowTests(LaneServerCase):
+    """Fixture: the founder's configuration detail — Chat
+    history at 9, so every ask re-sends a grown thread
+    and the thread itself becomes the budget eater on the
+    4096 window. With history off the same ask fits; with
+    the thread re-sent, the pre-send refusal fires and
+    names the thread's share in tokens."""
+
+    handler = FakeTesseraWindow
+
+    def seed_thread(self, exchanges, reply_chars):
+        path = os.path.join(self.state_dir, "chat-thread.jsonl")
+        with open(path, "a") as fh:
+            for i in range(exchanges):
+                fh.write(json.dumps({
+                    "id": "seed-%d" % i, "kind": "conversation",
+                    "body": {
+                        "surface": "forma", "model": "fake-model-1",
+                        "prompt": "earlier ask %d" % i,
+                        "reply": "r" * reply_chars,
+                        "proposals": []}}) + "\n")
+
+    def test_thread_share_named_when_thread_overflows(self):
+        state = os.path.join(BIN, "forma-state")
+        # History off: the bare ask fits the window, and
+        # its recorded estimate is the surface's own size.
+        self.sh(state, "set", "chatHistoryDepth", "0")
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[-1]["event"], "done")
+        bare = events[0]["budget"]
+        self.assertEqual(bare["threadEstimate"], 0)
+        # Grow the thread: 9 exchanges of ~3,000-char
+        # replies, then re-send them with every ask.
+        self.seed_thread(9, 3000)
+        self.sh(state, "set", "chatHistoryDepth", "9")
+        posts_before = len(FakeTessera.bodies)
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        budget = events[0]["budget"]
+        # The estimate tracks the messages as actually
+        # sent: the thread's share is most of the prompt,
+        # and the prompt alone overflows the window.
+        self.assertGreater(budget["promptEstimate"], 4096)
+        self.assertGreater(budget["threadEstimate"],
+                           budget["promptEstimate"]
+                           - budget["threadEstimate"])
+        self.assertGreater(budget["threadEstimate"],
+                           bare["promptEstimate"])
+        message = events[0]["message"]
+        self.assertIn("the thread alone is ~%d of them"
+                      % budget["threadEstimate"], message)
+        self.assertIn("Chat history", message)
+        # Zero ask POSTs beyond the talk check, and the
+        # refused ask wrote no thread record (the 9 seeds
+        # plus the one completed exchange stand).
+        self.assertEqual(len(FakeTessera.bodies),
+                         posts_before + 1)
+        self.assertEqual(len(self.thread_items()), 10)
 
 
 class TalkTimeoutTests(LaneServerCase):

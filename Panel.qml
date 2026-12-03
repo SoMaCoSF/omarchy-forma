@@ -166,11 +166,14 @@ Item {
   property int chatMaxTokens: 8192
   property int chatHistoryDepth: 8
   // The last ask's budget as bin/forma-chat reported it
-  // (v0.4.6): {setting, effective, capacity} from the meta
-  // event — the lane's model card may state a capacity the
-  // effective budget clamped to. Null until the first ask;
-  // the Chat max tokens caption states the effective
-  // budget beside the setting when the two differ.
+  // (v0.4.6; window arithmetic since v0.4.10): {setting,
+  // effective, capacity, promptEstimate} from the meta
+  // event — the lane's model card may state a capacity
+  // (the model's whole context window), and the effective
+  // completion budget is what the prompt left in it. Null
+  // until the first ask; the Chat max tokens caption
+  // states the window arithmetic beside the setting when
+  // the effective budget differs from it.
   property var chatBudget: null
 
   // The thread flattened to rows for the ListView: one row
@@ -1675,8 +1678,9 @@ Item {
                   text: (root.chatBudget
                       && root.chatBudget.effective !== undefined
                       && root.chatBudget.effective !== root.chatMaxTokens)
-                    ? "generation budget per chat ask — the lane reports a capacity of "
-                      + root.chatBudget.capacity + " for this model, so asks send "
+                    ? "generation budget per chat ask — this model's window is "
+                      + root.chatBudget.capacity + " tokens and the prompt takes ~"
+                      + root.chatBudget.promptEstimate + ", so asks send "
                       + root.chatBudget.effective + "; your setting stays the ceiling"
                     : "generation budget per chat ask — reasoning spends from the same budget"
                   color: Qt.darker(Color.foreground, 1.5)

@@ -86,24 +86,42 @@ panel, whose serve state starts the Tessera server. A
 middle-state refusal also quotes the serve log's latest
 error line when one exists. Nothing fails silently.
 
-The ask's generation budget (v0.4.6): the panel setting is
-the operator's ceiling, never a promise the lane can keep
-it. The model card the lane check already read may state
-the model's capacity — tesserax reports max_model_len
-(the tessera FEATURE-MAP, exercised live); other
-OpenAI-shaped servers spell it max_tokens / context_length
-/ kin. When the card states a capacity, the ask's
-effective max_tokens clamps to it BEFORE the send — the
-clamp is computed from the lane's own report, never by
-retrying smaller after a refusal — and the budget
-{setting, effective, capacity} rides the meta / done
-events and the thread record, so the panel can state the
-effective budget beside the setting. When the lane
-reports no capacity the setting goes whole. And when the
-server refuses an ask with an error body, the refusal
-line carries the server's own words from that body —
-never the bare "did not answer" when the server explained
-itself.
+The ask's generation budget (v0.4.6, window-aware since
+v0.4.10): the panel setting is the operator's ceiling,
+never a promise the lane can keep it. The model card the
+lane check already read may state the model's capacity —
+tesserax reports max_model_len (the tessera FEATURE-MAP,
+exercised live); other OpenAI-shaped servers spell it
+max_tokens / context_length / kin. That capacity is the
+model's whole CONTEXT WINDOW, and the lane validates
+prompt + completion against it (the founder's box,
+2026-12-03: "maximum context length is 4096 tokens.
+However, you requested 4857 tokens (761 in the messages,
+4096 in the completion)") — so clamping the completion
+to the window alone (the v0.4.6 shape) still overflows
+by the prompt's size. The ask now does the window
+arithmetic BEFORE the send: the prompt the ask actually
+sends (system + surface context + thread + the ask) is
+estimated by estimate_prompt_tokens (a chars-per-token
+estimator, PROMPT_CHARS_PER_TOKEN — the lane exposes no
+tokenize/count route in the fleet contract), and the
+effective completion budget is min(setting, capacity −
+prompt_estimate − WINDOW_MARGIN_TOKENS). When the prompt
+alone leaves less than COMPLETION_FLOOR_TOKENS for the
+answer, the ask refuses BEFORE any send, with the reason
+in numbers — no POST is made — and when the re-sent
+thread is what overflows the window (without it the ask
+would leave the floor), the refusal names the thread's
+share in tokens. The budget {setting, effective,
+capacity, promptEstimate, threadEstimate} rides the
+meta / done events and the thread record, so the panel
+can state the window arithmetic beside the setting. When the
+lane reports no capacity the setting goes whole (the
+prompt estimate is still recorded). The arithmetic is
+never a retry: a server refusal after a send still
+surfaces the server's own words from its error body —
+never the bare "did not answer" when the server
+explained itself.
 
 Settings are the panel's (bin/forma-state): chatMaxTokens,
 chatHistoryDepth. No file editing.
@@ -165,6 +183,17 @@ _CAPACITY_FIELDS = ("max_model_len", "max_tokens",
 # refusal line, are capped so a verbose body cannot flood
 # the panel.
 ERROR_TEXT_CAP = 300
+# The window arithmetic (see the module docstring): the
+# prompt estimate divides the serialized messages' length
+# by PROMPT_CHARS_PER_TOKEN (the chars-per-token estimator
+# — the lane exposes no tokenize/count route); the
+# completion must fit in what the prompt leaves, less
+# WINDOW_MARGIN_TOKENS of slack for estimator error; and
+# when less than COMPLETION_FLOOR_TOKENS would remain for
+# the answer, the ask refuses before any send.
+PROMPT_CHARS_PER_TOKEN = 4
+WINDOW_MARGIN_TOKENS = 64
+COMPLETION_FLOOR_TOKENS = 256
 ASK_TIMEOUT = 600
 RUN_TIMEOUT = 150
 MAX_PROPOSALS = 4
@@ -702,6 +731,18 @@ def model_capacity(card):
     return min(found) if found else None
 
 
+def estimate_prompt_tokens(messages):
+    """The prompt estimate for the window arithmetic: the
+    messages the ask actually sends, serialized as they go
+    over the wire, divided by PROMPT_CHARS_PER_TOKEN (the
+    chars-per-token estimator — named here because the lane
+    exposes no tokenize/count route in the fleet contract,
+    so an estimate is what the arithmetic has; the margin
+    constant absorbs its error)."""
+    serialized = json.dumps(messages, ensure_ascii=False)
+    return -(-len(serialized) // PROMPT_CHARS_PER_TOKEN)
+
+
 def server_error_text(raw):
     """The server's own words from an error body: an
     OpenAI-shaped error object's message first, then a
@@ -1131,23 +1172,78 @@ def verb_ask(message, script, arg_port):
                          % (port, lane["reason"], log_line)})
         return 0
     model = lane["model"]
-    # The budget: the panel setting is the operator's
-    # ceiling; the lane's own report (the model card the
-    # check just read) may state a smaller capacity, and
-    # the effective budget clamps to it BEFORE the send —
-    # never by retrying smaller after a refusal. A lane
-    # that reports no capacity keeps the setting whole.
-    capacity = model_capacity(lane_detail.get("card"))
-    setting = settings["chatMaxTokens"]
-    effective = min(setting, capacity) if capacity else setting
-    budget = {"setting": setting, "effective": effective,
-              "capacity": capacity}
-    emit({"event": "meta", "model": model, "surface": SURFACE,
-          "tessera": lane, "budget": budget})
     context = build_context(script)
     records = read_records()
     messages = build_messages(context["block"], records, message,
                               settings["chatHistoryDepth"])
+    # The budget: the panel setting is the operator's
+    # ceiling; the lane's own report (the model card the
+    # check just read) may state the model's capacity —
+    # its whole context window, against which the lane
+    # validates prompt + completion. The effective
+    # completion budget is what the prompt this ask
+    # actually sends leaves in that window, computed
+    # BEFORE the send — never by retrying smaller after a
+    # refusal. A lane that reports no capacity keeps the
+    # setting whole (the prompt estimate is still
+    # recorded). When the prompt alone leaves less than
+    # the completion floor, the ask refuses here: no POST
+    # is made, and the reason carries the numbers.
+    capacity = model_capacity(lane_detail.get("card"))
+    setting = settings["chatMaxTokens"]
+    prompt_estimate = estimate_prompt_tokens(messages)
+    # The thread's share of that estimate: the history
+    # pairs build_messages placed between the two system
+    # messages and the ask — every ask re-sends them (the
+    # Chat history setting), so on a small window the
+    # thread itself is what grows the prompt turn over
+    # turn. Estimated on the same serialized basis.
+    thread_estimate = estimate_prompt_tokens(messages[2:-1]) \
+        if len(messages) > 3 else 0
+    if capacity:
+        room = capacity - prompt_estimate - WINDOW_MARGIN_TOKENS
+        effective = min(setting, room)
+    else:
+        room = None
+        effective = setting
+    budget = {"setting": setting, "effective": effective,
+              "capacity": capacity,
+              "promptEstimate": prompt_estimate,
+              "threadEstimate": thread_estimate}
+    if capacity and room < COMPLETION_FLOOR_TOKENS:
+        # The thread is named as the cause when it is one:
+        # without it, the same ask would leave at least
+        # the completion floor in the window.
+        thread_decisive = thread_estimate > 0 and (
+            capacity - (prompt_estimate - thread_estimate)
+            - WINDOW_MARGIN_TOKENS) >= COMPLETION_FLOOR_TOKENS
+        if thread_decisive:
+            emit({"event": "error", "tessera": lane,
+                  "budget": budget,
+                  "message": "forma-chat: the surface context "
+                             "and thread total ~%d tokens of "
+                             "this model's %d-token window — "
+                             "the thread alone is ~%d of them "
+                             "(Chat history re-sends it with "
+                             "every ask); nothing useful "
+                             "remains for the answer — shorten "
+                             "the thread (Chat history) or the "
+                             "ask."
+                             % (prompt_estimate, capacity,
+                                thread_estimate)})
+        else:
+            emit({"event": "error", "tessera": lane,
+                  "budget": budget,
+                  "message": "forma-chat: the surface context "
+                             "and thread total ~%d tokens of "
+                             "this model's %d-token window; "
+                             "nothing useful remains for the "
+                             "answer — shorten the thread "
+                             "(Chat history) or the ask."
+                             % (prompt_estimate, capacity)})
+        return 0
+    emit({"event": "meta", "model": model, "surface": SURFACE,
+          "tessera": lane, "budget": budget})
     try:
         reply, finish, usage = ask_streaming(
             port, model, messages, effective)
