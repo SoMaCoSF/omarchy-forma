@@ -2,6 +2,8 @@
 
 The Omarchy panel for forma, the pure-Rust headless 3D modeling engine: install it pinned, run it, and chat with the local model about the geometry, all from one panel.
 
+> **Credit: the engine is WrongNebula's.** The Forma geometry engine is by WrongNebula (@WrongNebula), github.com/wrong-nebula/forma, MIT. This panel is a Somacomarchy wrap around his engine: install, receipts, chat, and lanes are the wrap; the geometry is his.
+
 ## Install
 
 ```bash

@@ -1140,6 +1140,17 @@ Item {
               }
 
               Text {
+                id: engineCredit
+                objectName: "engineCredit"
+                Layout.fillWidth: true
+                text: "The Forma geometry engine is by WrongNebula (@WrongNebula), github.com/wrong-nebula/forma, MIT. This panel is a Somacomarchy wrap around his engine: install, receipts, chat, and lanes are the wrap; the geometry is his."
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                font.bold: true
+                wrapMode: Text.Wrap
+              }
+
+              Text {
                 Layout.fillWidth: true
                 text: "Binaries: " + probe.binDir
                   + " (forma, forma-mcp for agent clients, forma-server)"
