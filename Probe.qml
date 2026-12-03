@@ -97,19 +97,32 @@ Item {
   readonly property bool tesseraPresent: !!(tesseraLane
     && (tesseraLane.binary || tesseraLane.plugin))
 
-  // The Tessera serving lane's CONNECTION health (the probe's
-  // tessera block): the same GET /health check bin/forma-chat
+  // The Tessera serving lane's CONNECTION verdict (the
+  // probe's tessera block): the same check bin/forma-chat
   // runs FIRST before any ask, in the same words — state
-  // "serving" (with the model the lane reports) or "down"
-  // with the reason. Null until the first probe lands.
+  // "serving" only when the talk check's one minimal
+  // exchange answered (with the model the lane reports),
+  // "unreachable-model" when health answers but the model
+  // cannot be talked to, or "down" with the reason. The
+  // block's log field is the serve log's evidence: recent
+  // error lines counted, the latest quoted; it rides
+  // beside the verdict and never overrides it. Null until
+  // the first probe lands.
   readonly property var tessera: status && status.tessera ? status.tessera : null
   readonly property string tesseraState: tessera && tessera.state
     ? String(tessera.state) : ""
   readonly property bool tesseraServing: tesseraState === "serving"
+  readonly property bool tesseraUnreachable: tesseraState === "unreachable-model"
   readonly property string tesseraModel: tessera && tessera.model
     ? String(tessera.model) : ""
   readonly property string tesseraReason: tessera && tessera.reason
     ? String(tessera.reason) : ""
+  readonly property var tesseraLog: tessera && tessera.log
+    ? tessera.log : null
+  readonly property int tesseraLogErrors: tesseraLog
+    && tesseraLog.errors !== undefined ? Number(tesseraLog.errors) : 0
+  readonly property string tesseraLogLatest: tesseraLog && tesseraLog.latest
+    ? String(tesseraLog.latest) : ""
 
   // This panel's settings, as persisted by bin/forma-state
   // (defaults merged there). Null until the first probe lands;

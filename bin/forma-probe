@@ -12,14 +12,21 @@
 #     so standing is receipt + binary, never a live poll.
 #   - server: bin/forma-server-ctl status (pidfile + GET
 #     /health on loopback).
-#   - tessera: the serving lane's CONNECTION health — the
+#   - tessera: the serving lane's CONNECTION verdict — the
 #     same check bin/forma-chat runs FIRST before any ask
-#     (founder order, 2026-12-03): one GET /health on the
+#     (founder orders, 2026-12-03): one GET /health on the
 #     bound conversation's serve port (the tessera state
-#     dir's port file, 8080 when absent) = success, the model
-#     from GET /v1/models after health answers. The block's
-#     state/reason words are forma-chat's, so probe, chat and
-#     panel never disagree.
+#     dir's port file, 8080 when absent) = health success,
+#     the model from GET /v1/models after health answers,
+#     then ONE bounded minimal exchange through the lane's
+#     own chat path (the talk check) — serving is graded
+#     only when the exchange answers; health up but the
+#     model untalkable is the middle state
+#     "unreachable-model". The serve log's bounded tail
+#     rides the block as "log" (error lines counted, the
+#     latest quoted). The block's state/reason words are
+#     forma-chat's, so probe, chat and panel never
+#     disagree.
 #   - gpu: nvidia-smi and nvcc presence, and the Tessera lane's
 #     presence (the tesserax binary and the somacomarchy.tessera
 #     plugin). This is a STATUS read only: forma is a zero-GPU
@@ -98,11 +105,25 @@ if [[ $kernel_installed == true && $kernel_pin_installed != "null" ]]; then
   [[ $(printf '%s' "$kernel_pin_installed" | jq -r '.') == "$KERNEL_PIN" ]] && kernel_pin_current=true
 fi
 
-# --- tessera serving lane (connection health) -----------------
+# --- tessera serving lane (connection + talk check) -----------
 # The same contract bin/forma-chat enforces FIRST, in the same
 # words: port from the tessera state dir's port file (8080 when
 # absent), one GET /health, success = HTTP 200; the model is
-# read only after health answers.
+# read only after health answers; then the TALK CHECK — one
+# bounded minimal exchange through the lane's own chat path
+# (POST /v1/chat/completions, TALK_PROMPT at TALK_MAX_TOKENS
+# under TALK_TIMEOUT, forma-chat's constants in bash's words).
+# The lane grades serving only when the exchange answers. The
+# LOG CHECK rides along: the serve log (serve.log in the
+# tessera state dir) as a bounded tail — error lines counted,
+# the latest quoted at LOG_LINE_CAP chars.
+TALK_TIMEOUT=10
+TALK_MAX_TOKENS=32
+TALK_PROMPT="Reply with one word: ready"
+LOG_TAIL_LINES=200
+LOG_LINE_CAP=200
+TESSERA_REMEDY_TEXT="raise the lane from the Conversation panel — its serve state starts the Tessera server — then send again"
+
 tess_port=8080
 tess_port_recorded=false
 if [[ -f $tessera_state/port ]]; then
@@ -110,6 +131,22 @@ if [[ -f $tessera_state/port ]]; then
   [[ $tess_p =~ ^[0-9]+$ ]] && tess_port=$tess_p
   tess_port_recorded=true
 fi
+
+# --- the log check (local evidence, read in every state) -----
+tess_log=null
+if [[ -f $tessera_state/serve.log ]]; then
+  log_errors=0
+  log_latest=""
+  while IFS= read -r log_line; do
+    log_line="${log_line%"${log_line##*[![:space:]]}"}"
+    log_errors=$((log_errors + 1))
+    log_latest="$log_line"
+  done < <(tail -n "$LOG_TAIL_LINES" "$tessera_state/serve.log" 2>/dev/null | grep -i 'error' || true)
+  log_latest="${log_latest:0:$LOG_LINE_CAP}"
+  tess_log="$(jq -cn --argjson errors "$log_errors" --arg latest "$log_latest" \
+    '{errors: $errors, latest: (if $latest == "" then null else $latest end)}')"
+fi
+
 tess_state_word="down"
 tess_model=null
 tess_reason=""
@@ -118,11 +155,50 @@ health_out="$(curl -s -m 2 -w $'\n%{http_code}' "http://127.0.0.1:$tess_port/hea
 health_rc=$?
 health_code="${health_out##*$'\n'}"
 if [[ $health_rc -eq 0 && $health_code == "200" ]]; then
-  tess_state_word="serving"
   models_out="$(curl -sf -m 2 "http://127.0.0.1:$tess_port/v1/models" 2>/dev/null || echo '')"
+  tess_m=""
   if [[ -n $models_out ]]; then
     tess_m="$(printf '%s' "$models_out" | jq -r '.data[0].id // empty' 2>/dev/null || echo '')"
     [[ -n $tess_m ]] && tess_model="$(jq -cn --arg v "$tess_m" '$v')"
+  fi
+  if [[ -z $tess_m ]]; then
+    tess_state_word="unreachable-model"
+    tess_reason="model unreachable: GET /v1/models on port $tess_port reported no model — nothing to talk to"
+    tess_remedy="$TESSERA_REMEDY_TEXT"
+  else
+    talk_body="$(jq -cn --arg m "$tess_m" --arg p "$TALK_PROMPT" \
+      --argjson n "$TALK_MAX_TOKENS" \
+      '{model: $m, messages: [{role: "user", content: $p}], max_tokens: $n}')"
+    talk_out="$(curl -s -m "$TALK_TIMEOUT" -w $'\n%{http_code}' -X POST \
+      -H 'Content-Type: application/json' -d "$talk_body" \
+      "http://127.0.0.1:$tess_port/v1/chat/completions" 2>/dev/null)"
+    talk_rc=$?
+    talk_code="${talk_out##*$'\n'}"
+    talk_json="${talk_out%$'\n'*}"
+    if [[ $talk_rc -eq 28 ]]; then
+      tess_state_word="unreachable-model"
+      tess_reason="model unreachable: POST /v1/chat/completions on port $tess_port timed out after ${TALK_TIMEOUT}s"
+      tess_remedy="$TESSERA_REMEDY_TEXT"
+    elif [[ $talk_rc -eq 7 ]]; then
+      tess_state_word="unreachable-model"
+      tess_reason="model unreachable: POST /v1/chat/completions on port $tess_port was refused"
+      tess_remedy="$TESSERA_REMEDY_TEXT"
+    elif [[ $talk_code != "200" ]]; then
+      tess_state_word="unreachable-model"
+      tess_reason="model unreachable: POST /v1/chat/completions on port $tess_port answered HTTP ${talk_code:-000}"
+      tess_remedy="$TESSERA_REMEDY_TEXT"
+    else
+      talk_answer="$(printf '%s' "$talk_json" | jq -r \
+        '[.choices[0].message.content, .choices[0].message.reasoning_content, .choices[0].text] | map(select(type == "string" and . != "")) | .[0] // empty' \
+        2>/dev/null || echo '')"
+      if [[ -n ${talk_answer//[[:space:]]/} ]]; then
+        tess_state_word="serving"
+      else
+        tess_state_word="unreachable-model"
+        tess_reason="model unreachable: POST /v1/chat/completions on port $tess_port returned an empty answer"
+        tess_remedy="$TESSERA_REMEDY_TEXT"
+      fi
+    fi
   fi
 else
   if [[ $health_rc -eq 7 && $tess_port_recorded == false ]]; then
@@ -134,7 +210,7 @@ else
   else
     tess_reason="health not answering: GET /health on port $tess_port answered HTTP ${health_code:-000}"
   fi
-  tess_remedy="raise the lane from the Conversation panel — its serve state starts the Tessera server — then send again"
+  tess_remedy="$TESSERA_REMEDY_TEXT"
 fi
 
 # --- server --------------------------------------------------
@@ -265,12 +341,13 @@ jq -n \
   --argjson verdicts "$verdicts" \
   --arg tessStateWord "$tess_state_word" \
   --argjson tessPort "$tess_port" \
+  --argjson tessLog "$tess_log" \
   --argjson tessModel "$tess_model" \
   --argjson tessReason "$(jq -cn --arg v "$tess_reason" 'if $v == "" then null else $v end' 2>/dev/null || echo null)" \
   --argjson tessRemedy "$(jq -cn --arg v "$tess_remedy" 'if $v == "" then null else $v end' 2>/dev/null || echo null)" \
   '{tessera: {state: $tessStateWord, port: $tessPort,
               model: $tessModel, reason: $tessReason,
-              remedy: $tessRemedy},
+              remedy: $tessRemedy, log: $tessLog},
     install: {installed: $installed, pin: $pinInstalled,
               pinTarget: $pinTarget, pinCurrent: $pinCurrent,
               version: $version, builtAt: $builtAt, binDir: $binDir},

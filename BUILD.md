@@ -736,3 +736,100 @@ health. Now the check is explicit, first, and shared:
   what this build proves is that the panel now INSTANTIATES
   under a real Qt runtime, which is the act that was
   failing.
+
+## Talk check — v0.4.4 (2026-12-03)
+
+Founder order (2026-12-03 ~04:19 PT): "incorporate the
+connection checks and log check — so forma needs to
+confirm it can talk to qwen." The v0.4.2 lane check graded
+serving on health + a named model; a lane whose serve
+process answers `/health` while its model is wedged —
+still loading, stuck mid-generation, answering nothing —
+graded serving and the ask then failed downstream, the
+exact inference-from-a-symptom shape 0.4.2 removed for the
+down case. The check is now a talk check:
+
+- **The state machine, three states.** `down` — health
+  fails, the 0.4.2 closed reason set, unchanged, and the
+  0.4.2 refusal stands verbatim. `unreachable-model` —
+  health answers, and either no model is named
+  (`GET /v1/models` reported none — nothing to talk to;
+  this subsumes 0.4.2's separate no-model refusal in
+  forma-chat, which is gone) or the talk exchange fails.
+  `serving` — ONLY when the talk exchange returns an
+  answer. The block gains one field, `log`, in every
+  state; state/reason/remedy words are unchanged where
+  they already existed.
+- **The talk check.** After health answers and a model is
+  named: ONE `POST /v1/chat/completions` — the lane's own
+  chat path, the endpoint a real turn takes — carrying
+  `TALK_PROMPT` ("Reply with one word: ready") at
+  `TALK_MAX_TOKENS` 32 under `TALK_TIMEOUT` 10s, the
+  constants named once in bin/forma-chat and carried in
+  bin/forma-probe's own words. Non-streaming; an answer is
+  the message content, or the reasoning channel a
+  reasoning model answers on (the ask path's own
+  fallback), non-empty after stripping. Failures map to
+  one reason template — "model unreachable: POST
+  /v1/chat/completions on port N {timed out after 10s |
+  answered HTTP X | returned an empty answer | was
+  refused | failed (…)}". Cost discipline: one exchange
+  per send act and one per probe invocation, never on a
+  timer, never retried inside an act — the fixtures count
+  the stub's POSTs to prove it (chat 1, probe 1).
+- **The log check.** The lane's own serve log —
+  `serve.log` in the tessera state dir, the file
+  tessera-serve writes the server's stdout/stderr to —
+  read as a bounded tail (last 200 lines): lines carrying
+  "error" (any case) are counted, the latest quoted
+  (rstripped, 200-char cap). The block's `log` field is
+  `{"errors": K, "latest": <line or null>}`, or null when
+  the lane has written no log — no log is no evidence,
+  never a verdict. Log errors NEVER override a serving
+  verdict: serving with log warnings is stated as exactly
+  that (the panel's lane line shows the count and the
+  latest line beside "talk check passed"). When the talk
+  check fails, the latest error line joins the refusal:
+  "…cannot be talked to — <reason>. Latest serve log
+  error: <line>. Raise it from the Conversation panel…".
+- **Surfaces.** forma-chat's gate runs the full check
+  before a turn (middle state refuses as above; the lane
+  block rides meta/done/record as before). forma-probe
+  computes the identical block — same constants, same
+  templates, curl + jq in place of urllib — and the
+  fixtures assert FULL-block equality (state, port,
+  model, reason, remedy, log) between probe and chat in
+  all four states, where 0.4.2 asserted selected fields.
+  The panel's Chat-tab lane line shows the talk verdict:
+  serving carries "talk check passed (one minimal
+  exchange answered)" plus the log-warnings rider when
+  the log carries errors; the middle state renders as
+  "model unreachable — <reason>" with the latest log
+  error quoted. Probe.qml gains the views
+  (tesseraUnreachable, tesseraLog, tesseraLogErrors,
+  tesseraLogLatest). No second check was forked: the
+  fleet CLI's forma paths still inherit through
+  forma-chat.
+
+**Grades, honestly.**
+- Suite: chat tests gain the four talk fixtures — (a)
+  health+models+talk answer → serving, exactly one talk
+  POST before the turn, full-block probe parity; (b)
+  health answers, talk hangs → unreachable-model with
+  the timeout reason verbatim from both implementations,
+  the log's latest error quoted in the refusal, one talk
+  attempt per act, no thread record; (c) talk answers,
+  serve log carries 2 error lines → serving with the log
+  field populated, verdict not overridden; (d) health
+  down → the 0.4.2 refusal unchanged, full-block parity.
+  Two 0.4.2 tests moved with the contract: the serving
+  lane expectation gains `"log": None`, and the ask-body
+  indices shift past the talk exchange that now precedes
+  each turn. Full-suite tally in the ship record.
+- The talk timeout fixture costs real seconds (the stub
+  hangs; chat and probe each wait out the 10s bound) —
+  that is the price of proving a timeout with the shipped
+  constant rather than a test-only one.
+- QML rendering: UNVERIFIED until the founder's box, as
+  every wave before; the QML load gate still passes on
+  the edited panel (the suite carries it).

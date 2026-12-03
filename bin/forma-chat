@@ -58,21 +58,33 @@ tessera state dir ($TESSERA_STATE_DIR/port, 8080 when absent),
 the model from GET /v1/models (never invented),
 POST /v1/chat/completions streamed with one whole retry.
 
-Tessera health check FIRST (founder order, 2026-12-03):
-before any chat turn is attempted, forma checks its
-connection to the Tessera serving lane — one GET /health on
-the serve port, the fleet's probe contract (the same check
-bin/forma-probe reports and preflight tightened to). The
-check rides every turn envelope as the named lane block
-"tessera": state "serving" (with the model the lane reports,
-when it reports one) or state "down" with the reason (lane
-not standing / no serve process / health not answering). A
-down lane REFUSES the ask with that named state — no model
-call is attempted, no answer is fabricated, and there is no
-retry storm: one check per send act. The refusal names the
-route that raises the lane: the Conversation panel, whose
-serve state starts the Tessera server. Nothing fails
-silently.
+Tessera connection check FIRST (founder orders,
+2026-12-03): before any chat turn is attempted, forma
+confirms it can actually TALK to the lane's model — health
+answering is not enough. The check, once per send act, no
+retry: one GET /health on the serve port (the fleet's probe
+contract, the same check bin/forma-probe reports and
+preflight tightened to); the model from GET /v1/models;
+then ONE bounded minimal exchange through the lane's own
+chat path (POST /v1/chat/completions, TALK_PROMPT,
+TALK_MAX_TOKENS, TALK_TIMEOUT). The check also reads the
+lane's own serve log (the tessera state dir's serve.log,
+bounded tail): its recent error lines are counted and the
+latest quoted in the block's "log" field. The verdict
+rides every turn envelope as the named lane block
+"tessera": state "serving" ONLY when the exchange returns
+an answer (log errors ride beside a serving verdict,
+never override it); state "unreachable-model" when health
+answers and a model is named but the exchange fails or
+times out — or no model is named at all; state "down"
+with the 0.4.2 reasons (lane not standing / no serve
+process / health not answering). A non-serving lane
+REFUSES the ask with its named state — no turn is
+attempted, no answer is fabricated — and the refusal
+names the route that raises the lane: the Conversation
+panel, whose serve state starts the Tessera server. A
+middle-state refusal also quotes the serve log's latest
+error line when one exists. Nothing fails silently.
 
 Settings are the panel's (bin/forma-state): chatMaxTokens,
 chatHistoryDepth. No file editing.
@@ -109,6 +121,18 @@ MAX_TOKENS_FLOOR, MAX_TOKENS_CEIL = 256, 32768
 HISTORY_FLOOR, HISTORY_CEIL = 0, 50
 HTTP_TIMEOUT = 5
 HEALTH_TIMEOUT = 2
+# The talk check: ONE bounded minimal exchange through the
+# lane's own chat path, once per send act, never retried —
+# the constants of the check, named once here (bin/forma-
+# probe carries the same values in its own words).
+TALK_TIMEOUT = 10
+TALK_MAX_TOKENS = 32
+TALK_PROMPT = "Reply with one word: ready"
+# The log check: the serve log's bounded tail — error lines
+# counted over the last LOG_TAIL_LINES lines, the latest
+# quoted at LOG_LINE_CAP chars.
+LOG_TAIL_LINES = 200
+LOG_LINE_CAP = 200
 ASK_TIMEOUT = 600
 RUN_TIMEOUT = 150
 MAX_PROPOSALS = 4
@@ -616,13 +640,23 @@ def fetch_model(port):
 # and panel share (bin/forma-probe emits the same words from
 # the same contract, so the three never disagree):
 #
-#   {"state": "serving", "port": N, "model": <id or None>,
-#    "reason": None, "remedy": None}
+#   {"state": "serving", "port": N, "model": <id>,
+#    "reason": None, "remedy": None,
+#    "log": {"errors": K, "latest": <line or None>} | None}
+#   {"state": "unreachable-model", "port": N,
+#    "model": <id or None>,
+#    "reason": "model unreachable: ...",
+#    "remedy": TESSERA_REMEDY, "log": ...}
 #   {"state": "down", "port": N, "model": None,
 #    "reason": "lane not standing: ..." |
 #              "no serve process: ..." |
 #              "health not answering: ...",
-#    "remedy": TESSERA_REMEDY}
+#    "remedy": TESSERA_REMEDY, "log": ...}
+#
+# "log" is the serve log's evidence (see serve_log_block):
+# an object when the lane has written a serve.log, else
+# None — no log is no evidence, never a verdict. Log errors
+# ride beside a serving verdict; they never override one.
 #
 TESSERA_REMEDY = ("raise the lane from the Conversation panel "
                   "— its serve state starts the Tessera "
@@ -659,37 +693,151 @@ def _health_failure(port):
         return ("error", str(exc))
 
 
+def serve_log_block():
+    """The LOG CHECK: the lane's own serve log — the file
+    tessera-serve writes the server's stdout/stderr to, at
+    serve.log in the tessera state dir — read as a bounded
+    tail (the last LOG_TAIL_LINES lines). Error lines (a
+    line carrying "error", any case) are counted; the latest
+    is quoted, trailing whitespace stripped, capped at
+    LOG_LINE_CAP chars. Returns None when the lane has
+    written no log: no log is no evidence, never a verdict.
+    bin/forma-probe computes the same block from the same
+    file with the same rule, so the two never disagree."""
+    path = os.path.join(tessera_state_dir(), "serve.log")
+    try:
+        with open(path, "r", encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    errors = [line.rstrip() for line in lines[-LOG_TAIL_LINES:]
+              if "error" in line.lower()]
+    return {"errors": len(errors),
+            "latest": errors[-1][:LOG_LINE_CAP] if errors
+            else None}
+
+
+def talk_failure(port, model):
+    """The TALK CHECK: ONE bounded minimal exchange through
+    the lane's own chat path — the same POST
+    /v1/chat/completions a real turn takes, shrunk to
+    TALK_PROMPT at TALK_MAX_TOKENS under TALK_TIMEOUT.
+    Returns None when the exchange returns an answer
+    (content, or the reasoning channel a reasoning model
+    answers on — the ask path's own fallback), else a
+    failure kind in _health_failure's shape: "timeout",
+    "refused", "empty", or ("http", status) /
+    ("error", detail)."""
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": TALK_PROMPT}],
+        "max_tokens": TALK_MAX_TOKENS,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/v1/chat/completions" % port,
+        data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req,
+                                    timeout=TALK_TIMEOUT) as resp:
+            payload = json.loads(
+                resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        return ("http", exc.code)
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, ConnectionRefusedError):
+            return "refused"
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "timeout"
+        return ("error", str(reason))
+    except (TimeoutError, socket.timeout):
+        return "timeout"
+    except ConnectionRefusedError:
+        return "refused"
+    except (OSError, http.client.HTTPException,
+            ValueError) as exc:
+        return ("error", str(exc))
+    choices = payload.get("choices") or []
+    choice = choices[0] if choices and isinstance(
+        choices[0], dict) else {}
+    message = choice.get("message") or {}
+    answer = (message.get("content")
+              or message.get("reasoning_content")
+              or choice.get("text") or "")
+    if isinstance(answer, str) and answer.strip():
+        return None
+    return "empty"
+
+
+def _talk_reason(port, failure):
+    """The middle state's reason, one template (forma-probe
+    carries the same words): what was tried, what happened."""
+    head = ("model unreachable: POST /v1/chat/completions "
+            "on port %d " % port)
+    if failure == "timeout":
+        return head + ("timed out after %ds" % TALK_TIMEOUT)
+    if failure == "refused":
+        return head + "was refused"
+    if failure == "empty":
+        return head + "returned an empty answer"
+    if isinstance(failure, tuple) and failure[0] == "http":
+        return head + ("answered HTTP %d" % failure[1])
+    return head + ("failed (%s)" % failure[1])
+
+
 def tessera_lane(port):
-    """The connection health check, run FIRST, once per send
-    act: is the Tessera serving lane standing on this port?
-    The model is read (GET /v1/models) only after health
-    answers — a down lane is never asked anything."""
+    """The connection check, run FIRST, once per send act:
+    can forma actually talk to the lane's model? Health
+    (GET /health) gates everything — a down lane is never
+    asked anything. The model is read (GET /v1/models)
+    only after health answers; the talk check runs only
+    once a model is named. The lane grades "serving" only
+    when the exchange returns an answer."""
+    log = serve_log_block()
     failure = _health_failure(port)
+    if failure is not None:
+        port_recorded = os.path.isfile(
+            os.path.join(tessera_state_dir(), "port"))
+        if failure == "refused" and not port_recorded:
+            reason = ("lane not standing: no serve port is "
+                      "recorded in the Tessera state dir, and "
+                      "no serve process answers on port %d"
+                      % port)
+        elif failure == "refused":
+            reason = ("no serve process: GET /health on "
+                      "port %d was refused — the Tessera "
+                      "server is not running" % port)
+        elif failure == "timeout":
+            reason = ("health not answering: GET /health on "
+                      "port %d timed out" % port)
+        elif isinstance(failure, tuple) and failure[0] == "http":
+            reason = ("health not answering: GET /health on "
+                      "port %d answered HTTP %d"
+                      % (port, failure[1]))
+        else:
+            reason = ("health not answering: GET /health on "
+                      "port %d failed (%s)" % (port, failure[1]))
+        return {"state": "down", "port": port, "model": None,
+                "reason": reason, "remedy": TESSERA_REMEDY,
+                "log": log}
+    model = fetch_model(port)
+    if not model:
+        return {"state": "unreachable-model", "port": port,
+                "model": None,
+                "reason": ("model unreachable: GET /v1/models "
+                           "on port %d reported no model — "
+                           "nothing to talk to" % port),
+                "remedy": TESSERA_REMEDY, "log": log}
+    failure = talk_failure(port, model)
     if failure is None:
         return {"state": "serving", "port": port,
-                "model": fetch_model(port),
-                "reason": None, "remedy": None}
-    port_recorded = os.path.isfile(
-        os.path.join(tessera_state_dir(), "port"))
-    if failure == "refused" and not port_recorded:
-        reason = ("lane not standing: no serve port is "
-                  "recorded in the Tessera state dir, and no "
-                  "serve process answers on port %d" % port)
-    elif failure == "refused":
-        reason = ("no serve process: GET /health on port %d "
-                  "was refused — the Tessera server is not "
-                  "running" % port)
-    elif failure == "timeout":
-        reason = ("health not answering: GET /health on port "
-                  "%d timed out" % port)
-    elif isinstance(failure, tuple) and failure[0] == "http":
-        reason = ("health not answering: GET /health on port "
-                  "%d answered HTTP %d" % (port, failure[1]))
-    else:
-        reason = ("health not answering: GET /health on port "
-                  "%d failed (%s)" % (port, failure[1]))
-    return {"state": "down", "port": port, "model": None,
-            "reason": reason, "remedy": TESSERA_REMEDY}
+                "model": model, "reason": None,
+                "remedy": None, "log": log}
+    return {"state": "unreachable-model", "port": port,
+            "model": model,
+            "reason": _talk_reason(port, failure),
+            "remedy": TESSERA_REMEDY, "log": log}
 
 
 def parse_sse(lines):
@@ -828,12 +976,13 @@ def verb_context(script):
 def verb_ask(message, script, arg_port):
     settings = load_settings()
     port = read_port(arg_port)
-    # The health check comes FIRST (founder order, 2026-12-03):
-    # one GET /health against the Tessera serving lane before
-    # any turn is attempted. A down lane refuses here — no
-    # model call, no fabricated answer, no retry.
+    # The connection check comes FIRST (founder orders,
+    # 2026-12-03): health, the named model, and one bounded
+    # talk exchange against the Tessera serving lane before
+    # any turn is attempted. A lane that is not serving
+    # refuses here — no turn, no fabricated answer, no retry.
     lane = tessera_lane(port)
-    if lane["state"] != "serving":
+    if lane["state"] == "down":
         emit({"event": "error", "tessera": lane,
               "message": "forma-chat: the Tessera lane is down "
                          "— %s. Raise it from the Conversation "
@@ -841,15 +990,21 @@ def verb_ask(message, script, arg_port):
                          "Tessera server, then send again."
                          % lane["reason"]})
         return 0
-    model = lane["model"]
-    if not model:
+    if lane["state"] != "serving":
+        log_line = ""
+        if lane.get("log") and lane["log"].get("latest"):
+            log_line = (" Latest serve log error: %s."
+                        % lane["log"]["latest"])
         emit({"event": "error", "tessera": lane,
-              "message": "forma-chat: the Tessera lane is "
-                         "serving on port %d but reports no "
-                         "model — nothing to ask. Check the "
-                         "serve state in the Conversation panel, "
-                         "then send again." % port})
+              "message": "forma-chat: the Tessera lane answers "
+                         "health on port %d but its model "
+                         "cannot be talked to — %s.%s Raise it "
+                         "from the Conversation panel: its "
+                         "serve state starts the Tessera "
+                         "server, then send again."
+                         % (port, lane["reason"], log_line)})
         return 0
+    model = lane["model"]
     emit({"event": "meta", "model": model, "surface": SURFACE,
           "tessera": lane})
     context = build_context(script)

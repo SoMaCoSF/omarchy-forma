@@ -6,9 +6,12 @@
 # a fake tesserax (stdlib http.server), proposal extraction
 # per kind, and the tap discipline: applying a script never
 # runs it, a run executes only through the tap verb, and a
-# geometry proposal can never execute. QML device rendering
-# is UNVERIFIED (no QML runtime here), as with the rest of
-# this plugin.
+# geometry proposal can never execute. The lane fixtures
+# cover the connection check in its three states (down /
+# unreachable-model / serving) with the talk check and the
+# serve-log check, probe and chat held to full-block
+# parity. QML device rendering is UNVERIFIED (no QML
+# runtime here), as with the rest of this plugin.
 #
 # Run: python3 -m unittest discover -s tests -v
 
@@ -19,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -305,7 +309,7 @@ class AskTests(ChatEnvCase):
         self.assertEqual(FakeTessera.gets[0], "/health")
         lane = {"state": "serving", "port": self.port,
                 "model": "fake-model-1", "reason": None,
-                "remedy": None}
+                "remedy": None, "log": None}
         self.assertEqual(events[0]["event"], "meta")
         self.assertEqual(events[0]["tessera"], lane)
         self.assertEqual(events[-1]["event"], "done")
@@ -331,7 +335,9 @@ class AskTests(ChatEnvCase):
         self.assertEqual(events[0]["event"], "meta")
         self.assertEqual(events[0]["surface"], "forma")
         self.assertEqual(events[-1]["event"], "done")
-        body = FakeTessera.bodies[0]
+        # bodies[0] is the talk check's one minimal exchange
+        # (v0.4.4); the turn itself is bodies[1].
+        body = FakeTessera.bodies[1]
         self.assertEqual(body["model"], "fake-model-1")
         self.assertEqual(body["max_tokens"], 8192)
         # messages: system, context block, the new message.
@@ -341,8 +347,9 @@ class AskTests(ChatEnvCase):
         self.assertEqual(body["messages"][-1]["content"],
                          "make the flange stronger")
         # Second ask: the first exchange rides as history.
+        # (bodies[2] is the second ask's talk check.)
         self.ask("keep going")
-        body2 = FakeTessera.bodies[1]
+        body2 = FakeTessera.bodies[3]
         contents = [m["content"] for m in body2["messages"]]
         self.assertIn("make the flange stronger", contents)
         self.assertIn(REPLY_WITH_PROPOSALS, contents)
@@ -532,6 +539,176 @@ class HealthFailingTests(ChatEnvCase):
         self.assertEqual(FakeTessera.bodies, [])
         self.assertEqual(FakeTessera.gets, ["/health"])
         self.assertEqual(self.thread_items(), [])
+
+
+class FakeTesseraTalkHang(FakeTessera):
+    """Health and models answer; the chat path hangs — the
+    lane is up, the model cannot be talked to."""
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        FakeTessera.bodies.append(body)
+        time.sleep(20)
+        try:
+            self._send_json({
+                "choices": [{"message": {"content": "too late"},
+                             "finish_reason": "stop"}]})
+        except OSError:
+            pass
+
+
+class LaneServerCase(ChatEnvCase):
+    """A running fake lane (handler per subclass) + the probe
+    and serve-log helpers the talk-check fixtures share."""
+
+    handler = FakeTessera
+
+    def setUp(self):
+        super().setUp()
+        self.install_ok()
+        FakeTessera.bodies = []
+        FakeTessera.gets = []
+        FakeTessera.health_status = 200
+        FakeTessera.reply_text = "ready"
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          self.handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(self.port))
+
+    def tearDown(self):
+        self.server.shutdown()
+        super().tearDown()
+
+    def probe(self):
+        out = self.sh(os.path.join(BIN, "forma-probe"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def write_serve_log(self, lines):
+        with open(os.path.join(self.tess_dir, "serve.log"),
+                  "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+
+class TalkServingTests(LaneServerCase):
+    """Fixture (a): health, models and the talk exchange all
+    answer — the lane grades serving, and probe and chat
+    carry the identical block."""
+
+    def test_talk_check_passes_and_block_rides(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[0]["event"], "meta")
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "serving")
+        self.assertEqual(lane["model"], "fake-model-1")
+        self.assertIsNone(lane["reason"])
+        # No serve.log written: the log field is null — no
+        # log is no evidence.
+        self.assertIsNone(lane["log"])
+        # Exactly ONE talk exchange preceded the turn: the
+        # check's minimal body, then the turn's own body.
+        self.assertEqual(len(FakeTessera.bodies), 2)
+        talk = FakeTessera.bodies[0]
+        self.assertEqual(talk["model"], "fake-model-1")
+        self.assertEqual(talk["max_tokens"], 32)
+        self.assertEqual(talk["messages"],
+                         [{"role": "user",
+                           "content": "Reply with one word: "
+                                      "ready"}])
+        self.assertEqual(FakeTessera.bodies[1]["max_tokens"],
+                         8192)
+        # Full-block parity: probe and chat never disagree.
+        self.assertEqual(self.probe()["tessera"], lane)
+
+    def test_log_errors_ride_beside_a_serving_verdict(self):
+        # Fixture (c): the talk check answers, but the serve
+        # log carries errors — serving stands, the log field
+        # is populated, and the verdict is not overridden.
+        self.write_serve_log([
+            "tesserax: serve started, model loading",
+            "Error: CUDA kernel cache miss, recompiling",
+            "tesserax: ready",
+            "error: nvrtc: a warning dressed as an error",
+        ])
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[0]["event"], "meta")
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "serving")
+        self.assertEqual(lane["log"], {
+            "errors": 2,
+            "latest": "error: nvrtc: a warning dressed as "
+                      "an error"})
+        self.assertEqual(self.probe()["tessera"], lane)
+
+
+class TalkTimeoutTests(LaneServerCase):
+    """Fixture (b): health answers, a model is named, the
+    talk exchange times out — the middle state, named, with
+    the serve log's latest error quoted in the refusal."""
+
+    handler = FakeTesseraTalkHang
+
+    def test_talk_timeout_is_unreachable_model(self):
+        self.write_serve_log([
+            "tesserax: serve started, model loading",
+            "error: model load stalled on shard 3",
+        ])
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "unreachable-model")
+        self.assertEqual(lane["model"], "fake-model-1")
+        self.assertEqual(
+            lane["reason"],
+            "model unreachable: POST /v1/chat/completions "
+            "on port %d timed out after 10s" % self.port)
+        self.assertEqual(lane["log"], {
+            "errors": 1,
+            "latest": "error: model load stalled on shard 3"})
+        self.assertIn("cannot be talked to",
+                      events[0]["message"])
+        self.assertIn("Latest serve log error: error: model "
+                      "load stalled on shard 3",
+                      events[0]["message"])
+        self.assertIn("Conversation panel", events[0]["message"])
+        # One talk attempt by the chat, none retried, and no
+        # thread record written for the refused ask.
+        self.assertEqual(len(FakeTessera.bodies), 1)
+        self.assertEqual(self.thread_items(), [])
+        # Full-block parity with the probe (its own single
+        # talk attempt is bodies[1]).
+        self.assertEqual(self.probe()["tessera"], lane)
+        self.assertEqual(len(FakeTessera.bodies), 2)
+
+
+class TalkDownParityTests(ChatEnvCase):
+    """Fixture (d): health down — the 0.4.2 refusal stands
+    unchanged, and probe and chat carry the identical block
+    (log field included)."""
+
+    def probe(self):
+        out = self.sh(os.path.join(BIN, "forma-probe"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_down_refusal_unchanged_and_parity_full_block(self):
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write("1")
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "down")
+        self.assertTrue(lane["reason"].startswith(
+            "no serve process"), lane)
+        self.assertIn("Tessera lane is down",
+                      events[0]["message"])
+        self.assertEqual(self.probe()["tessera"], lane)
 
 
 class ThreadToleranceTests(ChatEnvCase):
