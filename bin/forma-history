@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# somacomarchy.forma run history: the previous runs, read
+# from the runs root's persisted receipts.
+#
+# Every forma run persists its envelope as
+# runs/<stamp>.receipt.json (bin/forma-run writes it; the
+# receipt IS the envelope). This verb reduces the newest
+# receipts to the rows the Script tab's Previous runs list
+# shows: each run's time, subcommand, verdict line, the
+# script it ran (read back from the run's own script file,
+# which the receipt names), its image when it produced
+# one, and whether the kernel lane rode along (so a Rerun
+# reproduces the act, kernel comparison included).
+#
+# Discipline: a receipt that does not parse is counted in
+# "unreadable" and skipped, never dressed as a run; a run
+# whose script file is gone keeps its row with script null
+# (its verdict is still history; it simply cannot rerun).
+# Nothing here writes anything — history is a read.
+#
+# Usage:
+#   forma-history [--limit N]
+# Prints one JSON object:
+#   {"runs": [{stamp, at, subcommand, ok, ms, verdict,
+#              script, image, kernel, receipt}, ...],
+#    "unreadable": int}
+# newest first. Exit 0 always (an absent runs root is an
+# empty history, not an error).
+
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+DEFAULT_LIMIT = 20
+SCRIPT_CAP = 8000
+
+
+def state_dir():
+    return os.environ.get(
+        "FORMA_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "forma"))
+
+
+def runs_dir():
+    # The runs root, resolved exactly as bin/forma-run
+    # resolves it — one root for writer and reader.
+    return os.path.join(state_dir(), "runs")
+
+
+def verdict_line(env):
+    """One run envelope reduced to its verdict line: the
+    head (what ran, whether it held, how long) plus the
+    measured line when the envelope carries measures (its
+    own top-level field, or the kernel block's forma
+    measures) — the preview window's composition, in one
+    line, from the same fields."""
+    sub = env.get("subcommand") or "run"
+    if env.get("ok"):
+        head = "%s · ok · %s ms" % (sub, env.get("ms", "?"))
+    else:
+        head = "%s · FAILED · %s" % (
+            sub, env.get("error") or "no detail")
+    m = None
+    if isinstance(env.get("measures"), dict):
+        m = env["measures"]
+    elif isinstance(env.get("kernel"), dict) \
+            and isinstance(env["kernel"].get("forma"), dict):
+        m = env["kernel"]["forma"]
+    if m and m.get("volume") is not None:
+        head += " · volume %s · watertight %s · %s verts / %s faces" % (
+            m.get("volume"),
+            "yes" if m.get("watertight") is True
+            else "no" if m.get("watertight") is False else "—",
+            m.get("verts") if m.get("verts") is not None else "—",
+            m.get("faces") if m.get("faces") is not None else "—")
+    kernel = env.get("kernel")
+    if isinstance(kernel, dict) and kernel.get("status") == "compared":
+        head += " · kernel %s" % (kernel.get("verdict") or "")
+    return head
+
+
+def read_script(env):
+    """The run's script text from the file its receipt
+    names; None when the receipt names none or the file is
+    gone (the row survives; the rerun does not)."""
+    path = env.get("script")
+    if not path or not isinstance(path, str):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read(SCRIPT_CAP)
+    except OSError:
+        return None
+
+
+def history(limit):
+    root = runs_dir()
+    rows = []
+    unreadable = 0
+    try:
+        names = [n for n in os.listdir(root)
+                 if n.endswith(".receipt.json")]
+    except OSError:
+        names = []
+    entries = []
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            entries.append((os.path.getmtime(path), path, name))
+        except OSError:
+            unreadable += 1
+    entries.sort(key=lambda e: e[0], reverse=True)
+    for mtime, path, name in entries[:limit]:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                env = json.load(fh)
+            if not isinstance(env, dict):
+                raise ValueError("receipt is not an object")
+        except (OSError, ValueError):
+            unreadable += 1
+            continue
+        image = ""
+        for key in ("render", "draw"):
+            value = env.get(key)
+            if isinstance(value, str) and value:
+                image = value
+                break
+        rows.append({
+            "stamp": name[: -len(".receipt.json")],
+            "at": time.strftime(
+                "%Y-%m-%d %H:%M:%S",
+                time.localtime(mtime)),
+            "subcommand": env.get("subcommand") or "run",
+            "ok": bool(env.get("ok")),
+            "ms": env.get("ms"),
+            "verdict": verdict_line(env),
+            "script": read_script(env),
+            "image": image,
+            "kernel": isinstance(env.get("kernel"), dict),
+            "receipt": path,
+        })
+    return {"runs": rows, "unreadable": unreadable}
+
+
+def main(argv):
+    limit = DEFAULT_LIMIT
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        if args[i] == "--limit" and i + 1 < len(args):
+            try:
+                limit = max(1, int(args[i + 1]))
+            except ValueError:
+                print("forma-history: --limit must be an integer",
+                      file=sys.stderr)
+                return 2
+            i += 1
+        else:
+            print(f"forma-history: unknown argument '{args[i]}'",
+                  file=sys.stderr)
+            return 2
+        i += 1
+    print(json.dumps(history(limit)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

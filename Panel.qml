@@ -149,6 +149,14 @@ Item {
   property string previewRunsDir: ""
   property string runScriptSnapshot: ""
 
+  // Run history (panel-details item 2): the previous runs
+  // as bin/forma-history reduces them from the runs root's
+  // persisted receipts — each row the run's time, verdict
+  // line, and script, with a Rerun press that executes the
+  // script as a NEW run through the same runProcess (new
+  // receipt + artifacts; the old run is never overwritten).
+  property var runHistory: []
+
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("."))
     return url.replace(/^file:\/\//, "")
@@ -161,6 +169,7 @@ Item {
   readonly property string updateCheckPath: pluginDir + "bin/forma-update-check"
   readonly property string updatePath: pluginDir + "bin/forma-update"
   readonly property string docPath: pluginDir + "bin/forma-doc"
+  readonly property string historyPath: pluginDir + "bin/forma-history"
 
   // Tab seats (SOM-DOC-11039): the active tab is part of the
   // panel's state slice — persisted through bin/forma-state,
@@ -271,6 +280,39 @@ Item {
     window.visible = true
     probe.refresh()
     loadThread()
+    loadHistory()
+  }
+
+  // ---- run history (panel-details item 2) -----------------
+  // The list is the receipts' reduction, read by
+  // bin/forma-history — the panel invents no rows. It
+  // refreshes on open and after every run this panel
+  // finishes (the new run's receipt is on disk by then).
+
+  function loadHistory() {
+    if (historyProcess.running) return
+    historyProcess.command = [historyPath]
+    historyProcess.running = true
+  }
+
+  // Rerun: the row's stored script, executed as a NEW run
+  // through the panel's own run path — the editor takes the
+  // script first (the operator sees exactly what is about
+  // to run, and runForma's snapshot carries it), then the
+  // run proceeds with the row's subcommand and its kernel
+  // flag, so the rerun reproduces the original act. The
+  // finished rerun lands in the SEE block, the preview
+  // (auto-open setting included), and the history list like
+  // any operator-triggered run; the old run's receipt and
+  // artifacts are never touched.
+  function rerunRun(row) {
+    if (!row || typeof row.script !== "string"
+        || row.script.trim() === "")
+      return
+    if (runProcess.running) return
+    scriptField.text = row.script
+    root.runForma(String(row.subcommand || "eval"),
+                  row.kernel === true)
   }
 
   // ---- chat (SOM-DOC-11018) --------------------------------
@@ -838,6 +880,7 @@ Item {
           root.runSummary = "the run returned no readable result"
           root.finishRunImage(null)
           root.finishRunPreview(null)
+          root.loadHistory()
           return
         }
         if (!r.ok) {
@@ -845,6 +888,7 @@ Item {
             + (r.stderr ? "\n" + String(r.stderr) : "")
           root.finishRunImage(r)
           root.finishRunPreview(r)
+          root.loadHistory()
           return
         }
         var lines = ["ok — forma " + String(r.subcommand || "")
@@ -862,6 +906,7 @@ Item {
         root.runSummary = lines.join("\n")
         root.finishRunImage(r)
         root.finishRunPreview(r)
+        root.loadHistory()
       }
     }
   }
@@ -873,6 +918,18 @@ Item {
   Process {
     id: openFolderProcess
     running: false
+  }
+
+  Process {
+    id: historyProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.runs) root.runHistory = r.runs
+      }
+    }
   }
 
   Process {
@@ -1755,6 +1812,92 @@ Item {
                     color: Qt.darker(Color.foreground, 1.5)
                     font.pixelSize: Style.font.caption
                     wrapMode: Text.Wrap
+                  }
+                }
+              }
+            }
+          }
+
+          // Previous runs (panel-details item 2): the runs
+          // root's receipts as bin/forma-history reduces
+          // them — time, verdict, the script behind a
+          // Rerun press. Rerun is a NEW run of the stored
+          // script; the listed run is never overwritten.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Previous runs"
+            visible: root.activeTab === "script"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(6)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "from the runs folder's receipts, newest first — Rerun executes the stored script as a new run; the run listed is never overwritten"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
+                Button {
+                  text: "Refresh"
+                  onClicked: root.loadHistory()
+                }
+              }
+
+              Text {
+                objectName: "runHistoryEmpty"
+                Layout.fillWidth: true
+                visible: root.runHistory.length === 0
+                text: "no previous runs yet — runs you make land here with their verdicts, and any of them can be run again"
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Repeater {
+                model: root.runHistory
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: String(modelData.at || "")
+                        + "  ·  " + String(modelData.verdict || "")
+                      color: Color.foreground
+                      font.pixelSize: Style.font.caption
+                      font.family: "monospace"
+                      wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: String(modelData.script || "")
+                        .split("\n")[0]
+                      color: Qt.darker(Color.foreground, 1.5)
+                      font.pixelSize: Style.font.caption
+                      font.family: "monospace"
+                      elide: Text.ElideRight
+                    }
+                  }
+
+                  Button {
+                    text: "Rerun"
+                    enabled: !runProcess.running
+                      && typeof modelData.script === "string"
+                      && modelData.script !== ""
+                    onClicked: root.rerunRun(modelData)
                   }
                 }
               }

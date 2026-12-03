@@ -1540,3 +1540,53 @@ Now the run comes to the operator.
   open; close + demand reopen). The fake-forma fixture
   gains an opt-in Observation stdout (FORMA_FAKE_OBSERVATION,
   default off — no existing fixture changes shape).
+
+## Run history with rerun — v0.5.3 (2026-12-03)
+
+Panel-details item 2 (founder, 2026-12-03 ~05:28 PT).
+The runs folder has always kept every run's receipt;
+until this version the panel showed only the latest.
+The history was on disk and unreachable from the
+surface that made it.
+
+- bin/forma-history (new, read-only): reduces the runs
+  root's persisted receipts — resolved exactly as
+  bin/forma-run resolves the root — to rows {stamp, at,
+  subcommand, ok, ms, verdict, script, image, kernel,
+  receipt}, newest first, bounded (default 20). The
+  verdict line is the preview's composition from the
+  envelope's own fields (head + measures + kernel
+  verdict). The script is read back from the file the
+  receipt names (bounded); a run whose script file is
+  gone keeps its row with script null — its verdict is
+  still history; it simply cannot rerun. A receipt that
+  does not parse is counted in "unreadable" and skipped,
+  never dressed as a run; an absent runs root is an
+  empty history, not an error.
+- The Script tab's Previous runs section lists the rows
+  (time + verdict in mono, the script's first line
+  beneath), refreshes on panel open, after every run the
+  panel finishes, and on its own Refresh press; the
+  empty state is named ("no previous runs yet — ...").
+- Rerun: the press puts the row's stored script in the
+  editor (the operator sees exactly what is about to
+  run) and executes it through the panel's own runForma
+  with the row's subcommand and kernel flag — the rerun
+  reproduces the original act as a NEW run: new stamp,
+  new receipt, new artifacts; the listed run's files are
+  never touched (augment-only). The finished rerun rides
+  runProcess's terminal branches, so the SEE block, the
+  preview window (auto-open setting included), and the
+  history list all treat it as any operator-triggered
+  run. The press is disabled while a run is in flight or
+  when the row has no script.
+- Fixtures: tests/test_forma_history.py — the verb
+  against planted receipts (order, verdict composition,
+  kernel flag, failed runs, missing script, unreadable
+  counting, empty/absent root, limit), structural pins,
+  and the H2 actuation proof through the shared harness
+  kit: stub forma-history + stub forma-run in a fixture
+  tree, loadHistory() + rerunRun() driven on the real
+  Panel.qml's root, the stub verb's argv asserted on
+  disk with the stored script inside it; a scriptless
+  row actuates nothing.

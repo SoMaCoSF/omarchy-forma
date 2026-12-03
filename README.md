@@ -11,7 +11,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.5.2
+- **Version:** 0.5.3
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
@@ -57,6 +57,16 @@ headless-Blender stack.
   the latest run whenever you ask. A run with no image
   shows its verdict beside a named empty state — never a
   blank frame.
+- **Remembers the runs — and reruns them.** The Script
+  tab's Previous runs list shows the runs folder's
+  receipts, newest first: each run's time, its verdict
+  line, and the script it ran, reduced by
+  `bin/forma-history` from the persisted receipts. Every
+  row carries a Rerun press: the stored script executes
+  as a NEW run (new receipt, new artifacts — the listed
+  run is never overwritten), with its original subcommand
+  and kernel flag, and lands in the SEE block, the preview
+  window, and the list like any run you trigger.
 - **Derives through a second engine — the kernel lane.**
   The OpenGeometry kernel (SOM-DOC-10902) sits beside forma the way it sits beside a
   host in the kernel-beside-host topology (SOM-DOC-10905):
@@ -176,6 +186,7 @@ or the `--out` path).
 | `forma-probe` | one JSON status object for the panel |
 | `forma-server-ctl` | `start` / `stop` / `status` / `autostart` for forma-server |
 | `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope; `--kernel` adds the second-lane derivation + agreement verdict |
+| `forma-history` | the previous runs reduced from the runs folder's receipts: time, verdict line, script, image — one JSON object (read-only) |
 | `forma-kernel-install` | build the kernel lane's bridge (kernel-lane/) at the verified pin + smoke + receipt (JSON result) |
 | `forma-blender` | assemble one forma GLB in the box's headless Blender via the shipped scene asset (blender-lane/) — one JSON envelope: forma's receipt + Blender's ASSEMBLED line + the PNG |
 | `forma-state` | the panel's settings store (`get` / `set`) |
