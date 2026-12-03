@@ -65,11 +65,11 @@ headless-Blender stack.
   Blender's own `ASSEMBLED` mesh count, the receipt that
   the GLB seam carried the geometry whole. Blender is the
   box's software, never this plugin's: the verb names its
-  absence and stops. The panel never executes this lane
-  (the chat's geometry cards still only state what it
-  would invoke); running it is a terminal act —
+  absence and stops. Running the lane is a terminal act —
   `bin/forma-blender`, or the fleet CLI's
-  `somacomarchy forma --blender`.
+  `somacomarchy forma --blender` — or, since v0.5.0, the
+  chat geometry card's Assemble tap (below); the panel
+  executes it no other way.
 - **Owns the forma-server lifecycle.** forma ships an opt-in
   HTTP worker (`GET /health`, `GET /spec`, `POST /v1/eval`,
   `POST /v1/process`). Start/Stop live here; it binds loopback
@@ -89,9 +89,14 @@ headless-Blender stack.
   script and the latest run receipts — and the model's typed
   proposals (a script for the editor, a forma run, a geometry
   design card toward the headless Blender lane) execute only
-  on your tap, through this plugin's own verbs. Geometry
-  proposals never execute here; the card states what the
-  Blender lane would invoke. Before any ask, the chat
+  on your tap, through this plugin's own verbs. A geometry
+  proposal that carries a pipe script offers an Assemble
+  tap: your tap evaluates the script through the engine and
+  assembles the derived GLB through the Blender gateway,
+  and the ASSEMBLED receipt — both lanes' counts, the
+  deltas, the render — lands in the thread; a card without
+  a script only states what the lane would invoke. Before
+  any ask, the chat
   confirms it can actually TALK to the Tessera lane's
   model FIRST: one `GET /health` on the serve port (the
   fleet's probe contract), the model from `GET /v1/models`,
