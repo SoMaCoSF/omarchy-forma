@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# somacomarchy.forma Blender-lane verb: assemble ONE forma GLB
+# in headless Blender and print ONE typed JSON envelope.
+#
+# The lane (blender-lane/README.md): the GLB comes from a
+# fresh eval (via the sibling bin/forma-run, so the run and
+# its receipt land in runs/ exactly as any panel run), from
+# --glb PATH, or — with neither — from the newest run's GLB.
+# Blender runs the shipped scene asset
+# (blender-lane/forma_blender_assemble.py): import, frame,
+# render one PNG, and print its ASSEMBLED line — Blender's
+# own mesh count, the receipt that the GLB seam carried the
+# geometry whole. The envelope carries both sides:
+#   {"ok": true, "glb": "...", "png": "...",
+#    "assembled": "ASSEMBLED glb=... meshes=1 verts=8 ...",
+#    "meshes": 1, "verts": 8, "faces": 6,
+#    "formaReceipt": ".../runs/<stamp>.receipt.json",
+#    "forma": {"volume": ..., "watertight": ..., ...},
+#    "ms": 1234}
+#   {"ok": false, "error": "..."}  (no GLB, no Blender,
+#    eval failed, Blender failed — named, never silent)
+# Forma's measures are read from the run's persisted receipt
+# (the kernel block's forma measures when the run carried
+# them, else the eval stdout's Observation) — a receipt, not
+# a recollection; null when no receipt parses.
+#
+# Blender is the box's software, never this plugin's: the
+# verb names its absence and stops. Installing system
+# software is Preflight's heal lane.
+#
+# Usage:
+#   forma-blender [--glb PATH] [--out PATH]
+#                 [--script TEXT | --script-file PATH]
+# --out defaults to the GLB's path with a .png suffix (the
+# render lands beside the run's artifacts). Exit 0 whenever
+# an envelope is printed; 2 on usage error (no envelope).
+#
+# Seam (tests only): FORMA_BLENDER_BIN names the blender
+# binary instead of resolving `blender` on PATH.
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSET = os.path.join(HERE, "..", "blender-lane",
+                     "forma_blender_assemble.py")
+TIMEOUT_SEC = 600
+TAIL = 4000
+
+_ASSEMBLED_RE = re.compile(
+    r"^ASSEMBLED glb=(?P<glb>\S+) meshes=(?P<meshes>\d+) "
+    r"verts=(?P<verts>\d+) faces=(?P<faces>\d+) png=(?P<png>\S+)$",
+    re.MULTILINE)
+
+
+def state_dir():
+    return os.environ.get(
+        "FORMA_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "forma"))
+
+
+def runs_dir():
+    return os.path.join(state_dir(), "runs")
+
+
+def blender_bin():
+    return os.environ.get("FORMA_BLENDER_BIN") \
+        or shutil.which("blender")
+
+
+def newest_glb():
+    runs = runs_dir()
+    try:
+        names = [n for n in os.listdir(runs) if n.endswith(".glb")
+                 and not n.endswith(".kernel.glb")]
+    except OSError:
+        return None
+    if not names:
+        return None
+    paths = [os.path.join(runs, n) for n in names]
+    return max(paths, key=lambda p: os.path.getmtime(p))
+
+
+def receipt_for(glb_path):
+    """The persisted run receipt beside a runs/ GLB, or None.
+    Run artifacts share the run's stamp: <stamp>.glb pairs
+    with <stamp>.receipt.json."""
+    if os.path.dirname(os.path.abspath(glb_path)) != \
+            os.path.abspath(runs_dir()):
+        return None
+    stamp = os.path.basename(glb_path)[:-len(".glb")]
+    path = os.path.join(runs_dir(), f"{stamp}.receipt.json")
+    return path if os.path.isfile(path) else None
+
+
+def measures_from_receipt(receipt_path):
+    """Forma's measured invariants for the run, from its
+    persisted receipt: the kernel block's forma measures when
+    the run carried them, else the eval stdout's Observation
+    (parts {name: invariants}). None when nothing parses."""
+    if not receipt_path:
+        return None
+    try:
+        with open(receipt_path, encoding="utf-8") as fh:
+            receipt = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(receipt, dict):
+        return None
+    kernel = receipt.get("kernel")
+    if isinstance(kernel, dict) \
+            and isinstance(kernel.get("forma"), dict) \
+            and "volume" in kernel["forma"]:
+        return kernel["forma"]
+    try:
+        obs = json.loads(receipt.get("stdout") or "")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obs, dict):
+        return None
+    parts = obs.get("parts")
+    if not isinstance(parts, dict) or not parts:
+        return None
+    inv = next(iter(parts.values())) if len(parts) == 1 else None
+    if inv is None:
+        # A multi-part Observation: the exported part is the
+        # one the script assigned; without the script here,
+        # take no side.
+        return None
+    if not isinstance(inv, dict) or "volume" not in inv:
+        return None
+    return {
+        "volume": inv.get("volume"),
+        "bbox_min": inv.get("bbox_min"),
+        "bbox_max": inv.get("bbox_max"),
+        "watertight": inv.get("watertight"),
+        "non_manifold_edges": inv.get("non_manifold_edges"),
+        "verts": inv.get("verts"),
+        "faces": inv.get("faces"),
+    }
+
+
+def fresh_eval(script_text=None, script_file=None):
+    """One eval through the sibling forma-run; returns
+    (glb_path, None) or (None, error)."""
+    argv = [os.path.join(HERE, "forma-run"), "eval"]
+    if script_file:
+        argv += ["--script-file", script_file]
+    else:
+        argv += ["--script", script_text or ""]
+    try:
+        proc = subprocess.run(argv, capture_output=True,
+                              text=True, timeout=TIMEOUT_SEC)
+        envelope = json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        return None, "the eval exceeded %ds and was stopped" \
+            % TIMEOUT_SEC
+    except (ValueError, OSError) as e:
+        return None, f"bin/forma-run did not answer readably: {e}"
+    if not isinstance(envelope, dict) or not envelope.get("ok"):
+        err = envelope.get("error") if isinstance(envelope, dict) \
+            else None
+        return None, err or "the eval failed"
+    for out in envelope.get("outputs") or []:
+        if out.get("kind") == "glb":
+            return out.get("path"), None
+    return None, "the eval produced no GLB"
+
+
+def assemble(glb_path, out_path):
+    """Drive headless Blender over one GLB; return the
+    envelope dict."""
+    started = time.time()
+    binary = blender_bin()
+    if not binary:
+        return {"ok": False,
+                "error": "blender not found on PATH — the "
+                         "Blender lane needs the box's Blender "
+                         "(system software; this plugin does "
+                         "not install it)"}
+    if not os.path.isfile(ASSET):
+        return {"ok": False,
+                "error": f"the Blender-lane scene asset is "
+                         f"missing at {ASSET} — the plugin "
+                         "tree is incomplete"}
+    argv = [binary, "--background", "--python", ASSET, "--",
+            glb_path, out_path]
+    try:
+        proc = subprocess.run(argv, capture_output=True,
+                              text=True, timeout=TIMEOUT_SEC)
+        stdout, stderr = proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        return {"ok": False,
+                "error": f"blender exceeded {TIMEOUT_SEC}s and "
+                         "was stopped"}
+    except OSError as e:
+        return {"ok": False,
+                "error": f"blender could not be started: {e}"}
+    ms = int((time.time() - started) * 1000)
+    m = _ASSEMBLED_RE.search(stdout)
+    if proc.returncode != 0 or not m or not os.path.isfile(out_path):
+        tail = (stderr.strip().splitlines() or [""])[-1]
+        return {"ok": False,
+                "error": f"blender exited {proc.returncode} "
+                         "without an assembly"
+                         + (f": {tail}" if tail else ""),
+                "stdout": stdout[-TAIL:], "stderr": stderr[-TAIL:]}
+    receipt = receipt_for(glb_path)
+    return {
+        "ok": True,
+        "glb": glb_path,
+        "png": out_path,
+        "assembled": m.group(0),
+        "meshes": int(m.group("meshes")),
+        "verts": int(m.group("verts")),
+        "faces": int(m.group("faces")),
+        "formaReceipt": receipt,
+        "forma": measures_from_receipt(receipt),
+        "ms": ms,
+    }
+
+
+def main(argv):
+    args = list(argv)
+    glb_path = None
+    out_path = None
+    script_text = None
+    script_file = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--glb" and i + 1 < len(args):
+            glb_path = args[i + 1]
+            i += 1
+        elif args[i] == "--out" and i + 1 < len(args):
+            out_path = args[i + 1]
+            i += 1
+        elif args[i] == "--script" and i + 1 < len(args):
+            script_text = args[i + 1]
+            i += 1
+        elif args[i] == "--script-file" and i + 1 < len(args):
+            script_file = args[i + 1]
+            i += 1
+        else:
+            print(f"forma-blender: unknown argument '{args[i]}'",
+                  file=sys.stderr)
+            print("usage: forma-blender [--glb PATH] [--out PATH] "
+                  "[--script TEXT | --script-file PATH]",
+                  file=sys.stderr)
+            return 2
+        i += 1
+    if script_text is not None or script_file:
+        glb_path, err = fresh_eval(script_text, script_file)
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
+            return 0
+    elif glb_path is None:
+        glb_path = newest_glb()
+        if glb_path is None:
+            print(json.dumps({
+                "ok": False,
+                "error": "no GLB to assemble — no run in "
+                         f"{runs_dir()} yet; pass --script, "
+                         "--script-file, or --glb"}))
+            return 0
+    if not os.path.isfile(glb_path):
+        print(json.dumps({"ok": False,
+                          "error": f"GLB not found: {glb_path}"}))
+        return 0
+    if out_path is None:
+        out_path = glb_path[:-len(".glb")] + ".png" \
+            if glb_path.endswith(".glb") else glb_path + ".png"
+    envelope = assemble(glb_path, out_path)
+    print(json.dumps(envelope))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

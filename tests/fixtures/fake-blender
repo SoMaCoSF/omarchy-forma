@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# Fake `blender` for the forma-panel test suite. Mirrors the
+# one contract bin/forma-blender relies on: invoked as
+#   blender --background --python <scene.py> -- <glb> <out.png>
+# it writes the PNG and prints exactly one ASSEMBLED line
+# (plus the usual Blender noise around it). The counts are
+# canned — the shape of the line is the real one, as printed
+# by blender-lane/forma_blender_assemble.py.
+# Records argv to $BLENDER_FAKE_ARGV_LOG.
+# FAKE_BLENDER_FAIL=1 exits 1 with stderr and no ASSEMBLED.
+import os
+import sys
+
+
+def main(argv):
+    log = os.environ.get("BLENDER_FAKE_ARGV_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(" ".join(argv) + "\n")
+    if os.environ.get("FAKE_BLENDER_FAIL") == "1":
+        print("Error: fake blender failure", file=sys.stderr)
+        return 1
+    if "--" not in argv:
+        print("Error: no -- separator", file=sys.stderr)
+        return 2
+    rest = argv[argv.index("--") + 1:]
+    if len(rest) != 2:
+        print("Error: expected <glb> <out>", file=sys.stderr)
+        return 2
+    glb, out = rest
+    if not os.path.isfile(glb):
+        print(f"Error: GLB not found: {glb}", file=sys.stderr)
+        return 1
+    with open(out, "wb") as fh:
+        fh.write(b"FAKE-PNG\n")
+    print("Blender 4.2.0 (fake)")
+    print(f"ASSEMBLED glb={glb} meshes=1 verts=8 faces=6 png={out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -9,7 +9,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.4.0
+- **Version:** 0.4.1
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
@@ -41,8 +41,7 @@ headless-Blender stack.
   dir's `runs/` folder, and every run reports a typed result —
   a failure shows its exit code and stderr, never silence.
 - **Derives through a second engine — the kernel lane.**
-  The OpenGeometry kernel (harvested with Ploterr,
-  SOM-DOC-10902) sits beside forma the way it sits beside a
+  The OpenGeometry kernel (SOM-DOC-10902) sits beside forma the way it sits beside a
   host in the kernel-beside-host topology (SOM-DOC-10905):
   **Eval + Kernel lane** translates the script to a kernel
   recipe (v1: the box family — `box | shell | cut(box)`),
@@ -56,6 +55,21 @@ headless-Blender stack.
   (WRAP, DON'T FORK); `kernel-lane/README.md` is the seam's
   full record, and BUILD.md (v0.4.0) holds the two-engine
   battery that admitted the lane.
+- **Assembles in Blender — the Blender lane.** The tree
+  ships the lane's scene as an asset
+  (`blender-lane/forma_blender_assemble.py`) behind
+  `bin/forma-blender`: a forma GLB — from a fresh eval, an
+  explicit path, or the newest run — is imported by the
+  box's headless Blender, framed, and rendered, and the
+  envelope carries forma's measured receipt beside
+  Blender's own `ASSEMBLED` mesh count, the receipt that
+  the GLB seam carried the geometry whole. Blender is the
+  box's software, never this plugin's: the verb names its
+  absence and stops. The panel never executes this lane
+  (the chat's geometry cards still only state what it
+  would invoke); running it is a terminal act —
+  `bin/forma-blender`, or the fleet CLI's
+  `somacomarchy forma --blender`.
 - **Owns the forma-server lifecycle.** forma ships an opt-in
   HTTP worker (`GET /health`, `GET /spec`, `POST /v1/eval`,
   `POST /v1/process`). Start/Stop live here; it binds loopback
@@ -111,7 +125,9 @@ the server pidfile/log, run records (`runs/`), and the
 kernel lane's own pieces — the bridge crate's build tree
 (`kernel-src/`), its binary (`bin/forma-og-bridge`), its
 install receipt (`kernel-install.json`), and each compared
-run's kernel GLB (`runs/<stamp>.kernel.glb`).
+run's kernel GLB (`runs/<stamp>.kernel.glb`). The Blender
+lane's renders land beside their GLB (`runs/<stamp>.png`,
+or the `--out` path).
 
 ## Verbs (bin/)
 
@@ -122,6 +138,7 @@ run's kernel GLB (`runs/<stamp>.kernel.glb`).
 | `forma-server-ctl` | `start` / `stop` / `status` / `autostart` for forma-server |
 | `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope; `--kernel` adds the second-lane derivation + agreement verdict |
 | `forma-kernel-install` | build the kernel lane's bridge (kernel-lane/) at the verified pin + smoke + receipt (JSON result) |
+| `forma-blender` | assemble one forma GLB in the box's headless Blender via the shipped scene asset (blender-lane/) — one JSON envelope: forma's receipt + Blender's ASSEMBLED line + the PNG |
 | `forma-state` | the panel's settings store (`get` / `set`) |
 | `forma-chat` | the native chat call on this surface (`ask` / `thread` / proposal taps) |
 | `forma-update-check` | the PLUGIN update check: one typed JSON state (SOM-DOC-11016) |
@@ -136,5 +153,8 @@ bare remote for the plugin's own repo. The kernel lane's
 suite (`tests/test_forma_kernel.py`) fakes forma and the
 bridge the same way; the REAL two-engine exercise (real
 forma 0.4.0 + the real kernel bridge, run on the VM) is
-recorded in BUILD.md's v0.4.0 section. QML device rendering
+recorded in BUILD.md's v0.4.0 section. The Blender lane's
+suite (`tests/test_forma_blender.py`) fakes Blender the
+same way — the real assembly is the founder's box grade.
+QML device rendering
 is UNVERIFIED; see BUILD.md for the full grading.

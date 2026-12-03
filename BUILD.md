@@ -573,3 +573,60 @@ verdict lines still come from forma's own stdout.
   every wave before this one. The panel change is one
   button + one formatting helper over the envelope.
 - Blender lane: untouched by this build.
+
+## Blender lane asset — v0.4.1 (2026-12-03)
+
+The founder's Blender test (2026-12-03 ~02:07 PT) had every
+piece except a shipped lane: forma runs already wrote their
+GLB, Blender was on the box (Preflight's heal lane installed
+it), and the assembly scene existed only as a file handed to
+the founder in chat. The chat surface's geometry proposals
+state what the headless Blender lane WOULD invoke
+(SOM-DOC-11018); v0.4.1 ships the lane itself as a tree
+asset, so an installed forma carries it:
+
+- **`blender-lane/forma_blender_assemble.py`** — the scene:
+  import the GLB into an empty factory scene, frame a camera
+  on the combined bounding box, one sun + a dim world,
+  Cycles 960×960 at 32 samples, and exactly one `ASSEMBLED`
+  line with the imported mesh stats. `blender-lane/README.md`
+  is the seam's record.
+- **`bin/forma-blender`** — the thin verb over it, in
+  forma-run's envelope discipline (one JSON object, exit 0
+  whenever an envelope prints, 2 on usage). GLB resolution:
+  a fresh eval through the sibling forma-run (`--script` /
+  `--script-file`), an explicit `--glb`, or the newest run's
+  GLB (kernel-lane GLBs excluded — they are the other lane's
+  artifacts). `--out` defaults to the GLB's path with a .png
+  suffix. The envelope carries both sides: forma's measures
+  read from the run's persisted receipt (the kernel block's
+  forma measures when present, else the eval stdout's
+  Observation) and Blender's ASSEMBLED counts. Failures are
+  named, never silent: no GLB, eval failure carried from
+  forma-run, Blender failure with its exit, and Blender
+  absent — named as the box's software, never installed by
+  this plugin (system software is Preflight's heal lane).
+  Test seam: FORMA_BLENDER_BIN.
+- **The panel is unchanged.** It still never executes this
+  lane; the geometry card's wouldInvoke is now a shipped
+  fact instead of a description. Running the lane is a
+  terminal act — this verb, or the fleet CLI's
+  `somacomarchy forma --blender` (CLI v0.2.8).
+
+**Naming.** The harvest codename for the kernel's source
+project no longer appears on any product surface in this
+tree (README.md, kernel-lane/README.md swept); the lane's
+public name is the geometry lane, which is the CLI flag's
+name (`--geometry`).
+
+**Grades, honestly.**
+- Suite: the Blender-lane suite (tests/test_forma_blender.py,
+  13 tests) fakes Blender (this VM has none) and drives real
+  evals through the real forma-run with the shape-true
+  measures fake: GLB resolution (fresh eval / explicit /
+  newest, kernel GLBs excluded), receipt measures from both
+  receipt shapes, the ASSEMBLED parse, and every named
+  refusal. Full-suite tally in the ship record.
+- Real Blender assembly: UNVERIFIED here — it is the
+  founder's box exercise, the test this lane was shipped
+  for. QML rendering: untouched, still the box's grade.

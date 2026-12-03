@@ -1,7 +1,7 @@
 # forma-og-bridge — the kernel lane
 
 Forma's second derivation lane: the OpenGeometry kernel
-(harvested with Ploterr, SOM-DOC-10902) sitting **beside** forma
+(SOM-DOC-10902) sitting **beside** forma
 the way it sits beside Blender in the kernel-beside-host
 topology (SOM-DOC-10905) — records in, a receipted derivation
 out, the host none the wiser about the kernel's internals.
