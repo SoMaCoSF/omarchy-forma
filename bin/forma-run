@@ -537,6 +537,20 @@ def run(subcommand, script_text, strict=None, script_file=None,
     elif not outputs:
         envelope["error"] = (f"forma {subcommand} exited 0 but "
                              "produced no output file")
+    # The image this run produced, named explicitly at the
+    # top level (v0.4.5): a render's PNG as "render", a draw's
+    # SVG as "draw". The panel displays the run's picture from
+    # THIS field — the envelope is the contract, and no
+    # consumer ever reconstructs the runs/ path from the
+    # stamp. Present only when the artifact exists on disk
+    # (it is copied from the outputs list, never invented);
+    # the persisted receipt inherits the field, being the
+    # envelope itself.
+    for out in outputs:
+        if out["kind"] == "png":
+            envelope["render"] = out["path"]
+        elif out["kind"] == "svg":
+            envelope["draw"] = out["path"]
     if kernel:
         # Attached BEFORE the receipt is written, so the
         # persisted receipt carries both lanes + the verdict.

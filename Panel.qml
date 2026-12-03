@@ -55,6 +55,15 @@ import qs.Commons
 // in-panel). The panel reopens on the tab it was left on
 // (bin/forma-state activeTab).
 //
+// SEE (v0.4.5): the Script tab shows the current run's
+// render inline under its receipt summary — upstream's
+// interaction is script → render → look, and a render that
+// exists only as a file in runs/ is that loop left open.
+// The panel reads the image path from the run envelope's
+// render/draw field (never a path it constructs), and the
+// Image source carries a per-run nonce with caching off, so
+// a run is never shown an earlier model's picture.
+//
 // Two updates live in this panel and are never the same
 // thing: the ENGINE install/refresh (Server tab,
 // bin/forma-install, the pinned forma build) and the PLUGIN
@@ -74,6 +83,18 @@ Item {
   property string notice: ""
   property bool noticeIsError: false
   property string runSummary: ""
+  // SEE state for the Script tab (v0.4.5; see finishRunImage):
+  // the current run's image path exactly as the run envelope
+  // named it, the file's basename (the run's stamp, for the
+  // caption), whether that image failed to load here, a
+  // per-run nonce that makes the Image source unique per run,
+  // and whether any run has finished — the empty state shows
+  // only once one has.
+  property string runImagePath: ""
+  property string runImageName: ""
+  property bool runImageError: false
+  property int runImageNonce: 0
+  property bool runFinished: false
 
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("."))
@@ -384,11 +405,41 @@ Item {
       return
     }
     root.runSummary = ""
+    root.runFinished = false
+    root.runImagePath = ""
+    root.runImageName = ""
+    root.runImageError = false
     var cmd = [runPath, sub]
     if (kernelLane) cmd.push("--kernel")
     cmd.push("--script", script)
     runProcess.command = cmd
     runProcess.running = true
+  }
+
+  // The SEE wiring (founder, 2026-12-03 ~04:33 PT — "how do
+  // i interact — and see"): upstream's loop is script →
+  // render → LOOK, and until v0.4.5 a render landed as a file
+  // in runs/ that this panel never showed. The image a run
+  // produced is read from the envelope's own render/draw
+  // field — the path forma-run named in its result — never a
+  // path reconstructed here from the runs dir or the stamp.
+  // The nonce bump makes every run's Image source unique, so
+  // the QML image cache cannot answer this run with an
+  // earlier model's picture; cache: false on the Image is the
+  // second lock on the same door.
+  function finishRunImage(r) {
+    var img = ""
+    if (r && r.ok) {
+      if (typeof r.render === "string" && r.render !== "")
+        img = r.render
+      else if (typeof r.draw === "string" && r.draw !== "")
+        img = r.draw
+    }
+    root.runImagePath = img
+    root.runImageName = img !== "" ? img.split("/").pop() : ""
+    root.runImageError = false
+    root.runImageNonce = root.runImageNonce + 1
+    root.runFinished = true
   }
 
   // The kernel lane's comparison lines for the run output:
@@ -472,11 +523,13 @@ Item {
         var r = root.parseJson(text)
         if (!r) {
           root.runSummary = "the run returned no readable result"
+          root.finishRunImage(null)
           return
         }
         if (!r.ok) {
           root.runSummary = "FAILED — " + String(r.error || "forma run failed")
             + (r.stderr ? "\n" + String(r.stderr) : "")
+          root.finishRunImage(r)
           return
         }
         var lines = ["ok — forma " + String(r.subcommand || "")
@@ -492,6 +545,7 @@ Item {
         for (var n = 0; n < klines.length; n++)
           lines.push(klines[n])
         root.runSummary = lines.join("\n")
+        root.finishRunImage(r)
       }
     }
   }
@@ -1030,6 +1084,72 @@ Item {
                 color: Color.foreground
                 font.pixelSize: Style.font.caption
                 wrapMode: TextEdit.Wrap
+              }
+
+              // The SEE block (v0.4.5): the current run's
+              // render, inline under its receipt summary the
+              // moment the run finishes — script → render →
+              // LOOK, the loop upstream's interaction is built
+              // on. A finished run with no image (an eval, a
+              // failure) shows the empty state by name, never a
+              // stale picture of an earlier model.
+              ColumnLayout {
+                objectName: "runImageBlock"
+                Layout.fillWidth: true
+                visible: root.runFinished
+                spacing: Style.space(4)
+
+                Rectangle {
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 320
+                  visible: root.runImagePath !== ""
+                    && !root.runImageError
+                  color: "#0b0e0d"
+                  radius: Style.cornerRadius
+                  border.color: Qt.darker(Color.foreground, 1.8)
+
+                  Image {
+                    id: runImage
+                    objectName: "runImage"
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    source: root.runImagePath !== ""
+                      ? "file://" + root.runImagePath
+                        + "?run=" + root.runImageNonce
+                      : ""
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    asynchronous: true
+                    onStatusChanged: {
+                      if (status === Image.Error)
+                        root.runImageError = true
+                    }
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  visible: root.runImagePath !== ""
+                    && !root.runImageError
+                  text: root.runImageName
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  font.family: "monospace"
+                }
+
+                Text {
+                  objectName: "runImageEmpty"
+                  Layout.fillWidth: true
+                  visible: root.runImagePath === ""
+                    || root.runImageError
+                  text: root.runImageError
+                    ? "this run's image did not load in the panel — the file is in the runs folder as "
+                      + root.runImageName
+                    : "no render for this run — press Render"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
               }
             }
           }

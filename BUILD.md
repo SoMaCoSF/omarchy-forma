@@ -833,3 +833,71 @@ down case. The check is now a talk check:
 - QML rendering: UNVERIFIED until the founder's box, as
   every wave before; the QML load gate still passes on
   the edited panel (the suite carries it).
+
+## The SEE block — v0.4.5 (2026-12-03)
+
+Founder, ~04:33 PT, comparing the panel to the upstream
+project: "how do i interact — and see". The gap, from the
+tree: the Script tab had Render and Draw buttons and
+forma-run produced the PNG per run, but no Image element
+existed anywhere in Panel.qml — a render landed as a file
+in runs/ and the operator never saw the model. Upstream's
+whole interaction is script → render → LOOK; the panel
+closed the first two steps and left the third open.
+
+- **The envelope names the image.** bin/forma-run's result
+  (and therefore the persisted receipt, which is the
+  envelope) now carries the produced image at the top
+  level: `render` = the PNG path on a render run, `draw` =
+  the SVG path on a draw run — copied from the outputs
+  list, present only when the artifact exists on disk, and
+  absent on eval runs and failures. The panel consumes
+  THIS field; it never reconstructs a runs/ path from the
+  stamp.
+- **The block.** Under the run summary on the Script tab:
+  the current run's image inline in a dark-matte frame
+  (#0b0e0d), PreserveAspectFit, scaled to the pane,
+  captioned with the file's basename — the run's stamp.
+  runProcess's three terminal branches (unreadable, failed,
+  ok) all feed finishRunImage(), so a run can never finish
+  leaving an earlier model's picture standing; starting a
+  run clears the SEE state. A finished run with no image
+  shows the honest empty state: "no render for this run —
+  press Render". An image the panel cannot load (an SVG
+  where the shell's Qt has no SVG plugin, a vanished file)
+  falls back to naming the file in the runs folder instead
+  of standing in for it (Image.Error → runImageError).
+- **Cache discipline.** The Image source is
+  `file://<path>?run=<nonce>` with the nonce bumped on
+  every finished run, and `cache: false` on the element:
+  two locks on the same door, so this run can never be
+  shown an earlier run's pixels — the fleet's stale-build
+  lesson applied to pictures. There is no runs list in the
+  panel, so there is nothing to switch between yet; the
+  block tracks the current run only, as the summary above
+  it does.
+
+**Grades, honestly.**
+- Envelope: new RunTests pin the contract — render names
+  `render` (== the outputs PNG path, on disk, and present
+  in the persisted receipt), draw names `draw`, eval names
+  neither, a failed render names none.
+- Binding: structural tests pin the source binding (the
+  Image, its nonce-carrying source expression, cache off,
+  finishRunImage reading r.render before r.draw, the
+  stamp basename caption, the empty state's words).
+- Rig: tests/qml_render_check.py loads the panel under
+  the fleet qml-rig, switches to the Script tab (the
+  operator's seat when a run completes), drives the real
+  finishRunImage() with a fixture envelope naming a
+  Qt-painted fixture PNG, and observes the end state:
+  block hidden before, visible after; path, stamp and
+  nonce exact; the Image at Ready with `?run=1` in its
+  source. One rig quirk recorded: visibility bindings in
+  an inactive tab's subtree do not re-evaluate in this rig
+  until the tab activates — the same shape the shipped
+  runSummary TextEdit has always had; the stored properties
+  are the truth and the block renders from them when
+  shown. The QML load gate passes on the edited panel.
+- QML rendering on the real shell: UNVERIFIED until the
+  founder's box, as every wave before.

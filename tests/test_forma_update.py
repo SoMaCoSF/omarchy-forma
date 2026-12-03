@@ -324,9 +324,9 @@ class StateKeyTests(UpdateCase):
 
 class StaticTests(unittest.TestCase):
 
-    def test_manifest_is_044(self):
+    def test_manifest_is_045(self):
         with open(os.path.join(PLUGIN, "manifest.json")) as fh:
-            self.assertEqual(json.load(fh)["version"], "0.4.4")
+            self.assertEqual(json.load(fh)["version"], "0.4.5")
 
     def test_panel_carries_the_tab_seats(self):
         with open(os.path.join(PLUGIN, "Panel.qml")) as fh:

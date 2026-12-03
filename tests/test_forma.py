@@ -368,6 +368,42 @@ class RunTests(EnvCase):
         self.assertTrue(env["ok"], env)
         self.assertEqual(env["outputs"][0]["kind"], "svg")
 
+    def test_envelope_names_the_image_explicitly(self):
+        # v0.4.5 (the SEE block): the run envelope names the
+        # image it produced at the top level — "render" for a
+        # render's PNG, "draw" for a draw's SVG — so the panel
+        # displays the picture from the envelope, never from a
+        # path it reconstructs. The persisted receipt is the
+        # envelope, so it carries the field too.
+        env = runmod.run("render", "box(1, 1, 1)")
+        self.assertTrue(env["ok"], env)
+        self.assertEqual(env["render"], env["outputs"][0]["path"])
+        self.assertTrue(env["render"].endswith(".png"))
+        self.assertTrue(os.path.isfile(env["render"]))
+        self.assertNotIn("draw", env)
+        with open(env["receipt"]) as fh:
+            receipt = json.load(fh)
+        self.assertEqual(receipt["render"], env["render"])
+        env = runmod.run("draw", "box(1, 1, 1)")
+        self.assertTrue(env["ok"], env)
+        self.assertEqual(env["draw"], env["outputs"][0]["path"])
+        self.assertTrue(env["draw"].endswith(".svg"))
+        self.assertNotIn("render", env)
+        # An eval produces no image and names none.
+        env = runmod.run("eval", "box(1, 1, 1)")
+        self.assertTrue(env["ok"], env)
+        self.assertNotIn("render", env)
+        self.assertNotIn("draw", env)
+
+    def test_failed_run_names_no_image(self):
+        os.environ["FORMA_FAKE_FAIL"] = "1"
+        try:
+            env = runmod.run("render", "box(1, 1, 1)")
+        finally:
+            del os.environ["FORMA_FAKE_FAIL"]
+        self.assertFalse(env["ok"])
+        self.assertNotIn("render", env)
+
     def test_strict_setting_flows_to_argv(self):
         self.state("set", "strictDefault", "false")
         env = runmod.run("eval", "box(1, 1, 1)", strict=None)
