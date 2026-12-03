@@ -122,6 +122,12 @@
     "type": "state"
    },
    {
+    "gloss": "chat token headroom — tokens left in the model's window after this surface's standing prompt estimate",
+    "id": "token-pressure",
+    "source": "verb:somacomarchy.forma/forma-probe:tokenPressure.headroom",
+    "type": "count"
+   },
+   {
     "file": "widgets/latest-render.qml",
     "id": "latest-render"
    },

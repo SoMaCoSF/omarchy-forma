@@ -33,7 +33,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
@@ -186,6 +188,71 @@ class TestProbeRunsBlocks(ProbeRunsCase):
                          "20261203-040900-109")
 
 
+class _WindowHandler(BaseHTTPRequestHandler):
+    """The estimate's light lane read, fixture-sized:
+    health + a model card stating max_model_len 4096.
+    GETs only — the estimate never POSTs."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/health":
+            payload = {"status": "ok"}
+        elif self.path == "/v1/models":
+            payload = {"data": [{"id": "fake-model-1",
+                                 "max_model_len": 4096}]}
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class TestProbeTokenPressure(ProbeRunsCase):
+    """The probe's tokenPressure block (v0.5.6): the
+    standing price from bin/forma-chat estimate, reduced
+    to {promptEstimate, capacity, headroom}. No lane
+    leaves capacity/headroom null — the block invents no
+    number; a stated window prices the headroom by the
+    same arithmetic the ask uses."""
+
+    def write_port(self, port):
+        tess = self.env["TESSERA_STATE_DIR"]
+        os.makedirs(tess, exist_ok=True)
+        with open(os.path.join(tess, "port"), "w") as fh:
+            fh.write(str(port))
+
+    def test_no_lane_null_capacity(self):
+        dead = ThreadingHTTPServer(("127.0.0.1", 0),
+                                   _WindowHandler)
+        port = dead.server_address[1]
+        dead.server_close()
+        self.write_port(port)
+        block = self.probe()["tokenPressure"]
+        self.assertGreater(block["promptEstimate"], 0)
+        self.assertIsNone(block["capacity"])
+        self.assertIsNone(block["headroom"])
+
+    def test_lane_window_headroom_arithmetic(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                     _WindowHandler)
+        threading.Thread(target=server.serve_forever,
+                         daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.write_port(server.server_address[1])
+        block = self.probe()["tokenPressure"]
+        self.assertEqual(block["capacity"], 4096)
+        self.assertGreater(block["promptEstimate"], 0)
+        self.assertEqual(block["headroom"],
+                         4096 - block["promptEstimate"])
+
+
 @unittest.skipIf(lib is None, "containerlib not reachable")
 class TestDeclarations(unittest.TestCase):
 
@@ -201,6 +268,7 @@ class TestDeclarations(unittest.TestCase):
         self.assertEqual(
             [d["id"] for d in decls],
             ["lane", "install", "latest-run",
+             "token-pressure",
              "latest-render", "recent-runs"])
 
     def test_sources_check_against_this_tree(self):
@@ -280,6 +348,14 @@ class TestResolution(ProbeRunsCase):
         self.assertEqual(by_id["latest-run"]["grade"], "absent")
         self.assertEqual(by_id["latest-run"]["text"],
                          "none recorded")
+        # The token-pressure widget with no lane to read:
+        # the headroom is null in the probe block, so the
+        # count reading is the named unknown — never an
+        # invented number.
+        self.assertEqual(by_id["token-pressure"]["grade"],
+                         "unknown")
+        self.assertEqual(by_id["token-pressure"]["text"],
+                         "unknown")
 
     def test_install_failed_named_and_latest_run_verdict(self):
         os.makedirs(self.state_dir, exist_ok=True)

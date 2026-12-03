@@ -270,6 +270,19 @@ Item {
   // states the window arithmetic beside the setting when
   // the effective budget differs from it.
   property var chatBudget: null
+  // The token meter (v0.5.6, founder 2026-12-03): the
+  // standing price of the next ask, from bin/forma-chat
+  // estimate — the ask's own window arithmetic computed
+  // WITHOUT sending, over the surface state plus the
+  // draft in the ask box, so the meter's numbers ARE the
+  // ask's numbers for the same inputs (one computation,
+  // two callers). Null until the first estimate lands;
+  // chatEstimateDraft records the draft the landed
+  // estimate describes, so a draft it no longer matches
+  // reads as remeasuring, never as current.
+  property var chatEstimate: null
+  property string chatEstimateDraft: ""
+  property bool chatEstimatePending: false
 
   // The thread flattened to rows for the ListView: one row
   // per exchange, one per proposal (so a proposal card is a
@@ -324,6 +337,7 @@ Item {
     probe.refresh()
     loadThread()
     loadHistory()
+    root.refreshEstimate()
   }
 
   // ---- run history (panel-details item 2) -----------------
@@ -398,10 +412,88 @@ Item {
       root.pendingChat = null
       loadThread()
       probe.refresh()
+      // The thread grew by this exchange: reprice the
+      // meter against the new standing state.
+      root.scheduleEstimate()
     } else if (ev.event === "error") {
       root.liveChatReply = String(ev.message || "the ask failed")
       if (root.pendingChat) root.pendingChat.failed = true
     }
+  }
+
+  // The token meter's engine (v0.5.6): the draft, the
+  // script, the thread, and the settings all move the
+  // price, so every edit schedules a reprice (debounced —
+  // typing is faster than the verb), and a reprice asked
+  // for while one is in flight runs when it lands. The
+  // verb is forma-chat estimate: GETs only, nothing sent.
+  function scheduleEstimate() {
+    chatEstimateTimer.restart()
+  }
+
+  function refreshEstimate() {
+    // No probe has landed yet: there is no lane verdict
+    // to price against, and the meter invents nothing —
+    // the probe's landing schedules the estimate again
+    // (its onStatusChanged), so the first price follows
+    // the first verdict by moments.
+    if (!probe.status) return
+    if (estimateProcess.running) {
+      root.chatEstimatePending = true
+      return
+    }
+    var draft = chatField.text.trim()
+    root.chatEstimateDraft = draft
+    estimateProcess.command = [chatPath, "estimate",
+      "--script", scriptField.text, draft]
+    estimateProcess.running = true
+  }
+
+  function onEstimateResult(text) {
+    var r = root.parseJson(text)
+    if (r && r.promptEstimate !== undefined)
+      root.chatEstimate = r
+    if (root.chatEstimatePending) {
+      root.chatEstimatePending = false
+      root.refreshEstimate()
+    }
+  }
+
+  // The meter's face: three numbers when the lane serves
+  // and states a window — the prompt as it would be sent
+  // (surface + thread + the draft in the box), the
+  // window, and what the window leaves for the answer.
+  // Overflow is stated BEFORE Ask is pressed, in the
+  // ask's own numbers. A lane that is down, or a card
+  // that states no window, is named as such — the meter
+  // invents no number.
+  function meterText() {
+    if (!probe.tessera)
+      return "token meter: not measured yet — the lane "
+        + "verdict and the first estimate are still landing"
+    if (!probe.tesseraServing)
+      return "token meter: the Tessera lane is "
+        + String(probe.tesseraState || "down")
+        + " — no window to measure against until it serves"
+    var est = root.chatEstimate
+    if (!est) return "token meter: measuring…"
+    var stale = root.chatEstimateDraft !== chatField.text.trim()
+      ? " · remeasuring…" : ""
+    if (est.capacity === null || est.capacity === undefined)
+      return "token meter: prompt ~" + String(est.promptEstimate)
+        + " · the lane reports no window — an ask sends "
+        + "your full setting (" + String(est.effective) + ")"
+        + stale
+    if (est.overflow)
+      return "token meter: the prompt alone (~"
+        + String(est.promptEstimate) + ") leaves less than "
+        + String(est.floor) + " of this model's "
+        + String(est.capacity) + "-token window — an ask "
+        + "now would refuse before sending; shorten the "
+        + "thread (Chat history) or the ask"
+    return "token meter: prompt ~" + String(est.promptEstimate)
+      + " of " + String(est.capacity) + " window · ~"
+      + String(est.effective) + " left for the answer" + stale
   }
 
   function applyProposal(recordId, prop) {
@@ -874,7 +966,13 @@ Item {
   Probe {
     id: probe
     intervalSec: 20
-    onStatusChanged: root.applySettings()
+    onStatusChanged: {
+      root.applySettings()
+      // The probe's cadence is the meter's standing
+      // refresh: receipts and runs move the context
+      // between asks, and the price follows.
+      root.scheduleEstimate()
+    }
   }
 
   Process {
@@ -1014,6 +1112,31 @@ Item {
         }
       }
     }
+  }
+
+  // The token meter's verb (v0.5.6): forma-chat estimate
+  // prices the next ask without sending it. The output is
+  // ONE small JSON object — a waitForEnd collector is
+  // safe here (unlike the streamed docs read).
+  Process {
+    id: estimateProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        root.onEstimateResult(text)
+      }
+    }
+  }
+
+  // The meter's debounce: a draft changes per keystroke;
+  // the estimate is cheap but not free, so edits coalesce
+  // into one reprice per pause.
+  Timer {
+    id: chatEstimateTimer
+    interval: 350
+    repeat: false
+    onTriggered: root.refreshEstimate()
   }
 
   // One process for the proposal taps (apply-script, run,
@@ -1750,6 +1873,9 @@ Item {
                 id: scriptField
                 Layout.fillWidth: true
                 Layout.preferredHeight: 110
+                // The script rides the chat context, so
+                // editing it reprices the token meter too.
+                onTextChanged: root.scheduleEstimate()
                 text: "flange = box(4, 2, 0.4)\n  | cut(cyl(0.5, 1))\n  | cut(cyl(0.25, 1), at=[(-1.4,-0.5,0), (-1.4,0.5,0), (1.4,-0.5,0), (1.4,0.5,0)])"
                 wrapMode: TextArea.Wrap
                 color: Color.foreground
@@ -2312,10 +2438,15 @@ Item {
 
                 TextArea {
                   id: chatField
+                  objectName: "chatField"
                   Layout.fillWidth: true
                   Layout.preferredHeight: 56
                   placeholderText: "ask about this surface… (Enter sends, Shift+Enter newline)"
                   wrapMode: TextArea.Wrap
+                  // The token meter reprices as the draft
+                  // changes — the overflow state is visible
+                  // BEFORE Ask is pressed (v0.5.6).
+                  onTextChanged: root.scheduleEstimate()
                   color: Color.foreground
                   font.pixelSize: Style.font.body
                   background: Rectangle {
@@ -2337,6 +2468,26 @@ Item {
                   enabled: !chatAskProcess.running
                   onClicked: root.chatAsk()
                 }
+              }
+
+              // The token meter (v0.5.6): the next ask's
+              // price, live beside the ask box — prompt,
+              // window, answer budget — from forma-chat
+              // estimate, the ask's own arithmetic. The
+              // overflow state paints in the failure red
+              // the chat already uses; no new gold.
+              Text {
+                id: chatMeter
+                objectName: "chatMeter"
+                Layout.fillWidth: true
+                text: root.meterText()
+                color: (root.chatEstimate
+                        && root.chatEstimate.overflow
+                        && probe.tesseraServing)
+                  ? "#c0392b" : Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                font.family: "monospace"
+                wrapMode: Text.Wrap
               }
 
               Text {
@@ -2377,6 +2528,7 @@ Item {
                   onValueModified: {
                     root.chatMaxTokens = value
                     root.saveSetting("chatMaxTokens", value)
+                    root.scheduleEstimate()
                   }
                 }
 
@@ -2417,6 +2569,7 @@ Item {
                   onValueModified: {
                     root.chatHistoryDepth = value
                     root.saveSetting("chatHistoryDepth", value)
+                    root.scheduleEstimate()
                   }
                 }
 

@@ -1341,13 +1341,32 @@ class UsageTessera(FakeTessera):
         self.wfile.flush()
 
 
+class TwoModelUsageTessera(UsageTessera):
+    """UsageTessera whose served model id can be swapped
+    mid-day: /v1/models reports the class's current
+    model_id, so two asks in one test can land under two
+    different models (the lane's card at ask time is what
+    the ledger keys by). Defaults to the plain lane's id,
+    so the inherited fixtures read unchanged."""
+
+    model_id = "fake-model-1"
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            FakeTessera.gets.append(self.path)
+            self._send_json({"data": [{"id": self.model_id}]})
+            return
+        FakeTessera.do_GET(self)
+
+
 class InfomarchyUsageTests(LaneServerCase):
     """The token tie-in (SOM-DOC-11071): a completed ask folds
     its lane usage into the projection Infomarchy's collector
     reads — <XDG_STATE_HOME>/omarchy/agents/usage/
-    somacomarchy-forma.json, normalizeUsage's shape — behind
-    the tracker's presence. Absent tracker: the ask is
-    unaffected and the skip is receipted on the record."""
+    somacomarchy-forma.json, normalizeUsage's shape.
+    RECORD-FIRST (founder, 2026-12-03): the fold and the
+    write happen on every completed ask whether or not the
+    tracker is seated; seating controls only readership."""
 
     handler = UsageTessera
 
@@ -1420,17 +1439,26 @@ class InfomarchyUsageTests(LaneServerCase):
         self.assertEqual(
             proj["modelUsage"]["fake-model-1"]["outputTokens"], 600)
 
-    def test_absent_tracker_skips_and_receipts(self):
+    def test_absent_tracker_still_writes_the_projection(self):
+        # Record-first: no tracker seated (no plugin dir, no
+        # infomarchy state dir) — the ask still folds the
+        # ledger and writes the projection, creating the
+        # agents-usage dir; the receipt says written and
+        # rides the thread record.
         events = self.ask("make the flange stronger")
         done = events[-1]
         self.assertEqual(done["event"], "done")
-        self.assertEqual(done["infomarchy"],
-                         {"written": False,
-                          "reason": "tracker absent"})
-        self.assertFalse(os.path.exists(self.usage_file))
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertEqual(receipt["inputTokens"], 700)
+        self.assertEqual(receipt["outputTokens"], 300)
+        self.assertTrue(os.path.exists(self.usage_file))
+        proj = self.projection()
+        self.assertEqual(proj["todayTotalTokens"], 1000)
+        self.assertEqual(proj["todayTokensByModel"],
+                         {"fake-model-1": 1000})
         self.assertEqual(
-            self.raw_last_record_body()["infomarchy"],
-            {"written": False, "reason": "tracker absent"})
+            self.raw_last_record_body()["infomarchy"], receipt)
 
     def test_real_collector_reads_the_projection(self):
         repo = os.environ.get(
@@ -1470,6 +1498,96 @@ class InfomarchyUsageTests(LaneServerCase):
         self.assertEqual(row["models"][0]["id"], "fake-model-1")
         self.assertEqual(row["models"][0]["lifetimeTokens"], 1000)
         self.assertEqual(row["models"][0]["todayTokens"], 1000)
+
+
+class InfomarchyTwoModelTests(InfomarchyUsageTests):
+    """By-model completeness (record-first, 2026-12-03):
+    two completed asks in one day under two different
+    model ids — the lane's card swapped between asks —
+    produce BOTH keys in todayTokensByModel and modelUsage
+    with separated totals, and the real collector at the
+    pin reads both model rows back. No tracker is seated
+    here either: the record exists regardless."""
+
+    handler = TwoModelUsageTessera
+
+    def setUp(self):
+        super().setUp()
+        TwoModelUsageTessera.model_id = "fake-model-1"
+        TwoModelUsageTessera.usage_payload = {
+            "prompt_tokens": 700, "completion_tokens": 300,
+            "total_tokens": 1000}
+
+    def ask_two_models(self):
+        self.ask("first ask, model one")
+        TwoModelUsageTessera.model_id = "fake-model-2"
+        TwoModelUsageTessera.usage_payload = {
+            "prompt_tokens": 200, "completion_tokens": 100,
+            "total_tokens": 300}
+        self.ask("second ask, model two")
+
+    def test_two_models_both_keys_separated_totals(self):
+        self.ask_two_models()
+        proj = self.projection()
+        self.assertEqual(proj["totalPrompts"], 2)
+        self.assertEqual(proj["todayTotalTokens"], 1300)
+        self.assertEqual(proj["todayTokensByModel"], {
+            "fake-model-1": 1000, "fake-model-2": 300})
+        self.assertEqual(proj["modelUsage"], {
+            "fake-model-1": {
+                "inputTokens": 700, "outputTokens": 300,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0},
+            "fake-model-2": {
+                "inputTokens": 200, "outputTokens": 100,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0}})
+
+    def test_real_collector_reads_both_model_rows(self):
+        repo = os.environ.get(
+            "INFOMARCHY_REPO",
+            os.path.expanduser(
+                "~/workspace/harvest/infomarchy/pin-13cc1f9"))
+        bun = shutil.which("bun")
+        if not bun or not os.path.isfile(
+                os.path.join(repo, "collector.ts")):
+            self.skipTest("the real Infomarchy collector is not "
+                          "on this machine (bun + repo required)")
+        self.ask_two_models()
+        home = os.path.join(self.tmp.name, "collector-home")
+        os.makedirs(home)
+        env = dict(os.environ)
+        env.update({
+            "HOME": home, "XDG_STATE_HOME": self.xdg_state,
+            "PATH": os.pathsep.join(
+                [os.path.dirname(bun), "/usr/bin", "/bin"]),
+            "INFOMARCHY_SKIP_GITHUB": "1",
+            "INFOMARCHY_SKIP_GIT_REFRESH": "1",
+            "INFOMARCHY_SKIP_EXTERNAL_IP": "1"})
+        out = subprocess.run(
+            [bun, "--preload",
+             os.path.join(repo, "tests", "collector-offline.ts"),
+             os.path.join(repo, "collector.ts"), "--id", "bg"],
+            capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        frames = [json.loads(line) for line in
+                  out.stdout.splitlines() if line.strip()]
+        snapshot = json.loads("".join(
+            f.get("data", "") for f in frames
+            if f.get("type") == "chunk"))
+        row = snapshot["ai"]["usage"]["somacomarchy-forma"]
+        self.assertTrue(row["hasTokenData"])
+        by_id = {m["id"]: m for m in row["models"]}
+        self.assertEqual(set(by_id),
+                         {"fake-model-1", "fake-model-2"})
+        self.assertEqual(by_id["fake-model-1"]["todayTokens"],
+                         1000)
+        self.assertEqual(by_id["fake-model-1"]["lifetimeTokens"],
+                         1000)
+        self.assertEqual(by_id["fake-model-2"]["todayTokens"],
+                         300)
+        self.assertEqual(by_id["fake-model-2"]["lifetimeTokens"],
+                         300)
 
 
 class UsageWindowTessera(UsageTessera):
@@ -1568,6 +1686,145 @@ class InfomarchyPressureTests(InfomarchyUsageTests):
         self.assertEqual(row["usageStatusText"],
                          proj["usageStatusText"])
         self.assertIn("of 4,096 window", row["usageStatusText"])
+
+
+class EstimateAgreementTests(LaneServerCase):
+    """The agreement fixture (v0.5.6, the token meter):
+    for identical inputs, the estimate's numbers EQUAL
+    the ask's recorded budget exactly — one computation
+    (compute_budget), two callers, so agreement is
+    structural. The estimate sends NOTHING: the lane
+    sees no POST from it, not even the talk check."""
+
+    handler = FakeTesseraWindow
+
+    def estimate(self, *args):
+        return self.chat_json("estimate", *args)
+
+    def test_estimate_equals_the_ask_budget_exactly(self):
+        state = os.path.join(BIN, "forma-state")
+        self.sh(state, "set", "chatMaxTokens", "32768")
+        draft = "create the empire state building"
+        posts_before = len(FakeTessera.bodies)
+        est = self.estimate(draft)
+        # The estimate sent nothing at all — no turn, no
+        # talk exchange; the lane's only new traffic is
+        # GETs (health + the model card).
+        self.assertEqual(len(FakeTessera.bodies), posts_before)
+        events = self.chat_events("ask", draft)
+        budget = events[0]["budget"]
+        for key in ("promptEstimate", "threadEstimate",
+                    "capacity", "effective", "setting"):
+            self.assertEqual(est[key], budget[key], key)
+        self.assertEqual(est["capacity"], 4096)
+        self.assertEqual(est["headroom"],
+                         4096 - est["promptEstimate"])
+        self.assertFalse(est["overflow"])
+        self.assertEqual(est["model"], "fake-model-1")
+        self.assertTrue(est["answering"])
+        # The ask's turn still rode the same effective
+        # budget the estimate stated.
+        turn = FakeTessera.bodies[-1]
+        self.assertEqual(turn["max_tokens"], est["effective"])
+
+    def test_draft_growth_moves_the_estimate(self):
+        small = self.estimate("box")
+        grown = self.estimate(
+            "box " + "and then a much longer description "
+            "of the thing to build, with bevels and cuts "
+            "and a long tail of detail " * 8)
+        self.assertGreater(grown["promptEstimate"],
+                           small["promptEstimate"])
+        # An empty draft prices the surface as it stands —
+        # less than any draft, and never an error.
+        standing = self.estimate()
+        self.assertGreater(standing["promptEstimate"], 0)
+        self.assertLess(standing["promptEstimate"],
+                        small["promptEstimate"])
+
+    def test_thread_growth_moves_the_standing_estimate(self):
+        before = self.estimate()
+        self.assertEqual(before["threadEstimate"], 0)
+        self.chat_events("ask",
+                         "create the empire state building")
+        after = self.estimate()
+        self.assertGreater(after["threadEstimate"], 0)
+        self.assertGreater(after["promptEstimate"],
+                           before["promptEstimate"])
+
+
+class EstimateOverflowTests(LaneServerCase):
+    """The overflow state, pre-send (v0.5.6): on a window
+    the surface's own prompt nearly fills, the estimate
+    states overflow with the ask's exact arithmetic, and
+    the ask that follows refuses with the SAME numbers —
+    the meter showed the refusal before Ask was pressed."""
+
+    handler = FakeTesseraWindowSmall
+
+    def test_overflow_pre_send_with_the_ask_numbers(self):
+        est = self.chat_json("estimate", "anyone there")
+        self.assertEqual(est["capacity"], 768)
+        self.assertTrue(est["overflow"])
+        self.assertEqual(
+            est["effective"],
+            768 - est["promptEstimate"] - WINDOW_MARGIN)
+        self.assertEqual(est["headroom"],
+                         768 - est["promptEstimate"])
+        posts = len(FakeTessera.bodies)
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[0]["event"], "error")
+        budget = events[0]["budget"]
+        for key in ("promptEstimate", "threadEstimate",
+                    "capacity", "effective", "setting"):
+            self.assertEqual(est[key], budget[key], key)
+        # The ask added only the talk check's POST before
+        # its own pre-send refusal.
+        self.assertEqual(len(FakeTessera.bodies), posts + 1)
+
+
+class EstimateUnknownTests(ChatEnvCase):
+    """The named unknowns (v0.5.6): a lane that cannot be
+    read yields capacity null — the meter's unknown,
+    stated, never an invented number. The estimate still
+    exits 0 and prices the prompt."""
+
+    def test_lane_down_capacity_is_null(self):
+        self.install_ok()
+        # A port nothing answers: bound, read, released.
+        dead = ThreadingHTTPServer(("127.0.0.1", 0),
+                                   FakeTessera)
+        port = dead.server_address[1]
+        dead.server_close()
+        with open(os.path.join(self.tess_dir, "port"),
+                  "w") as fh:
+            fh.write(str(port))
+        est = self.chat_json("estimate", "anyone there")
+        self.assertIsNone(est["capacity"])
+        self.assertIsNone(est["headroom"])
+        self.assertIsNone(est["model"])
+        self.assertFalse(est["answering"])
+        self.assertFalse(est["overflow"])
+        self.assertEqual(est["effective"], est["setting"])
+        self.assertGreater(est["promptEstimate"], 0)
+
+
+class EstimateNoCapacityTests(LaneServerCase):
+    """A serving lane whose card states no window: the
+    estimate reports capacity null and the setting whole
+    — the same unknown the ask records."""
+
+    handler = FakeTessera
+
+    def test_no_capacity_card_is_null_not_invented(self):
+        est = self.chat_json("estimate", "anyone there")
+        self.assertTrue(est["answering"])
+        self.assertEqual(est["model"], "fake-model-1")
+        self.assertIsNone(est["capacity"])
+        self.assertIsNone(est["headroom"])
+        self.assertEqual(est["effective"], est["setting"])
+        self.assertFalse(est["overflow"])
+        self.assertGreater(est["promptEstimate"], 0)
 
 
 class InfomarchyNoWindowTests(InfomarchyUsageTests):

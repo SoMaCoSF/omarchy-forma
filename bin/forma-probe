@@ -57,6 +57,14 @@
 #     read from every runs root the run lane writes (the
 #     runsDir setting's folder, the output root, the state
 #     dir's runs/).
+#   - tokenPressure (v0.5.6): the chat's standing window
+#     pressure for the widget declarations — bin/forma-chat
+#     estimate's reduction {promptEstimate, capacity,
+#     headroom}: the surface priced as it stands (no
+#     draft), the lane's stated window, and what the
+#     window leaves. Capacity/headroom null when the lane
+#     states no window; the whole block null when the
+#     estimate itself could not be read.
 # The QML never invents state: a field this script could not
 # read stays null/false and the panel says so.
 #
@@ -450,6 +458,25 @@ if (( ${#runs_roots[@]} > 0 )); then
 fi
 latest_run="$(jq -c 'if length > 0 then .[0] else null end' <<<"$recent_runs")"
 
+# --- token pressure (the meter's standing price, v0.5.6) ----
+# The chat's window arithmetic, priced by bin/forma-chat
+# estimate — the ONE computation the ask itself uses
+# (compute_budget over the messages an ask would send),
+# so the probe, the panel meter and the ask can never
+# disagree. No draft: the surface as it stands. The block
+# is {promptEstimate, capacity, headroom} — capacity and
+# headroom null when the lane states no window (or cannot
+# be read); the probe invents no number. Any failure of
+# the read leaves the whole block null.
+token_pressure=null
+tp_raw="$("$here/forma-chat" estimate --port "$tess_port" 2>/dev/null || echo '')"
+if [[ -n $tp_raw ]]; then
+  tp_block="$(printf '%s' "$tp_raw" | jq -c \
+    '{promptEstimate: .promptEstimate, capacity: .capacity,
+      headroom: .headroom}' 2>/dev/null || echo '')"
+  [[ -n $tp_block ]] && token_pressure="$tp_block"
+fi
+
 jq -n \
   --argjson installed "$installed" \
   --argjson pinInstalled "$pin_installed" \
@@ -500,6 +527,7 @@ jq -n \
   --argjson latestRun "$latest_run" \
   --argjson recentRuns "$recent_runs" \
   --argjson runsBound "$RUNS_WIDGET_BOUND" \
+  --argjson tokenPressure "$token_pressure" \
   --arg tessStateWord "$tess_state_word" \
   --argjson tessPort "$tess_port" \
   --argjson tessLog "$tess_log" \
@@ -543,4 +571,5 @@ jq -n \
     verdicts: $verdicts,
     latestRun: $latestRun,
     recentRuns: $recentRuns,
-    runsBound: $runsBound}'
+    runsBound: $runsBound,
+    tokenPressure: $tokenPressure}'

@@ -47,23 +47,31 @@ def _panel():
 
 # The behavior inventory as of v0.5.3 (the pre-paint
 # bytes): every function and every Process the panel
-# owns. The paint may add neither.
+# owns. The paint may add neither. v0.5.6's token meter
+# is a behavior addition, pinned here at its landing:
+# the four meter functions (scheduleEstimate,
+# refreshEstimate, onEstimateResult, meterText) and
+# estimateProcess join the inventory; nothing else moved.
 FUNCTIONS = {
     "applyProposal", "applySettings", "applyUpdate",
     "assembleProposal", "chatAsk", "checkUpdate", "close",
     "closePreview", "ctl", "finishAssembleImage",
     "finishRunImage", "finishRunPreview", "fmtBytes",
     "install", "kernelLines", "loadDoc", "loadHistory",
-    "loadThread", "onChatEvent", "onDocEvent", "open",
+    "loadThread", "meterText", "onChatEvent", "onDocEvent",
+    "onEstimateResult", "open",
     "openPreview", "openPreviewWindow", "parseJson",
-    "previewVerdictFor", "requestClose", "rerunRun",
-    "runForma", "runProposal", "saveSetting", "setTab",
+    "previewVerdictFor", "refreshEstimate", "requestClose",
+    "rerunRun",
+    "runForma", "runProposal", "saveSetting",
+    "scheduleEstimate", "setTab",
     "showResult", "startDoc", "updateGloss", "updateReadout",
     "updateUnknownReason", "verdictLine",
 }
 PROCESSES = {
     "chatActionProcess", "chatAskProcess",
     "chatThreadProcess", "ctlProcess", "docProcess",
+    "estimateProcess",
     "historyProcess", "installProcess", "openFolderProcess",
     "runProcess", "stateProcess", "updateCheckProcess",
     "updateProcess",

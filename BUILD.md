@@ -1631,3 +1631,88 @@ re-ran green on the painted tree.
   chrome (light buttons) is the rig's theme, not the
   panel's paint; the shell's real rendering stays
   UNVERIFIED until the founder's box, as every wave.
+
+## The token meter — v0.5.6 (2026-12-03)
+
+Founder, 2026-12-03 ~06:11 PT: "can it calc the token
+size in real time in a widget and show it". The window
+arithmetic the ask already does (v0.4.6/v0.4.10) becomes
+visible BEFORE the send, in the panel and as a widget —
+computed by the same code, never a second estimator.
+Version note: 0.5.5 is held by the runs-folder crew's
+unpushed build (per the 8744015 landing note), so the
+meter ships as 0.5.6, on top of that crew's Infomarchy
+phase-4 commit — whose window-pressure projection reads
+the same budget this section's estimate verb prices.
+
+- ONE ARITHMETIC. bin/forma-chat's inline budget block
+  is extracted into compute_budget(messages, capacity,
+  setting) -> (budget, overflow); verb_ask and the new
+  estimate verb both call it. forma-chat estimate
+  [--script TEXT] [--port N] [draft...] assembles the
+  messages an ask WOULD send (the panel's script, the
+  thread at the standing history depth, the draft as
+  the ask — empty prices the surface as it stands) and
+  prints one JSON object: {surface, promptEstimate,
+  threadEstimate, capacity, effective, setting,
+  headroom, overflow, floor, margin, model, port,
+  answering}. The lane is read lightly — health + the
+  model card, GETs only; the talk check is a send and
+  stays the ask's. A lane that cannot be read, or a
+  card stating no window, yields capacity null: the
+  unknown is reported as null, never invented.
+- THE METER. A mono caption directly under the Chat
+  tab's ask row (objectName chatMeter), fed by
+  estimateProcess running the estimate verb: "token
+  meter: prompt ~N of M window · ~K left for the
+  answer". It reprices on the draft's text-changed
+  signal (350 ms debounce), on script edits, on the
+  settings spinboxes, on probe landings (the probe's
+  20 s cadence is the standing refresh), on open, and
+  after each completed ask. The estimate runs only
+  once a probe has landed — no landed verdict, no
+  price; the landing itself schedules the first one.
+  (That gate is also what keeps the panel from calling
+  forma-chat autonomously in a probe-less fixture,
+  which the Assemble actuation proof's negative
+  control measures.) Overflow — the pre-send
+  refusal, made visible early — states itself in words
+  with the ask's own numbers and paints in the chat's
+  existing failure red #c0392b (no new gold; the gold
+  count stays 4). A landed estimate that no longer
+  describes the draft reads "· remeasuring…". A down
+  lane outranks the numbers: the meter names the lane
+  state and shows none.
+- THE WIDGET. bin/forma-probe gains the additive
+  tokenPressure block {promptEstimate, capacity,
+  headroom} — forma-chat estimate with no draft,
+  reduced; nulls ride through honestly, and any
+  failure of the read leaves the whole block null.
+  The registration declares token-pressure (count,
+  verb:somacomarchy.forma/forma-probe:tokenPressure.headroom):
+  the headroom is the pressure's bottom line, and with
+  no stated window the count reading grades unknown —
+  the named unknown, not a number.
+- Fixtures: tests/test_forma_chat.py
+  EstimateAgreementTests (the estimate's numbers equal
+  the ask's recorded budget EXACTLY for identical
+  inputs, and the estimate sends nothing — zero POSTs,
+  not even the talk check; draft growth and thread
+  growth both move the estimate),
+  EstimateOverflowTests (overflow stated pre-send with
+  the ask's numbers on the 768 window),
+  EstimateUnknownTests (lane down -> capacity null),
+  EstimateNoCapacityTests (card without a window ->
+  null, setting whole); tests/test_forma_widgets.py
+  TestProbeTokenPressure (the block, no-lane and
+  stated-window) + the declaration/resolution rows
+  (no-lane resolves token-pressure to the unknown
+  reading); tests/test_forma_meter.py structural pins
+  + tests/qml_meter_check.py rig scenarios (standing
+  numbers + the draft reprice through the field's own
+  signal, overflow face + red, no-capacity wording,
+  lane-down naming with no numbers). The visual pass's
+  behavior inventory (tests/test_forma_visual.py) is
+  re-pinned at this landing: +4 meter functions,
+  +estimateProcess — a behavior addition, stated as
+  one, not smuggled under the paint's pin.

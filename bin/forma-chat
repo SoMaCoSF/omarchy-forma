@@ -136,12 +136,32 @@ surfaces the server's own words from its error body —
 never the bare "did not answer" when the server
 explained itself.
 
+The token meter (v0.5.6, founder 2026-12-03): the same
+arithmetic, callable without sending. forma-chat
+estimate [--script TEXT] [--port N] [draft...]
+assembles the messages an ask WOULD send — the panel's
+script, the thread at the standing history depth, the
+draft as the ask (empty prices the surface as it
+stands) — and prices them through compute_budget, the
+one computation verb_ask and the estimate share, so
+the panel's meter and the ask record identical numbers
+for identical inputs: agreement is structural, not
+hoped for. The lane is read lightly for the capacity —
+health and the model card, GETs only; the talk check
+is a send and stays the ask's. A lane that cannot be
+read, or whose card states no window, yields capacity
+null, and the meter says so — no window is invented.
+bin/forma-probe carries the standing price as its
+tokenPressure block {promptEstimate, capacity,
+headroom} for the widget declarations.
+
 Settings are the panel's (bin/forma-state): chatMaxTokens,
 chatHistoryDepth. No file editing.
 
 Usage:
   forma-chat context [--script TEXT]
   forma-chat ask [--script TEXT] [--port N] <message...>
+  forma-chat estimate [--script TEXT] [--port N] [draft...]
   forma-chat thread
   forma-chat apply-script <record-id> <index>
   forma-chat run <record-id> <index> [--script TEXT]
@@ -271,19 +291,14 @@ def runs_dir():
 # surface owns "somacomarchy-forma". forma-chat keeps the cumulative
 # ledger in its own state dir and rewrites the projection whole on
 # every completed ask — the same posture as Omarchy's own per-agent
-# collectors. Behind the tracker's presence: no plugin seated and
-# no infomarchy state dir, no write happens, the ask is unaffected,
-# and the skip is the receipt that rides the ask's thread record.
+# collectors. RECORD-FIRST (founder, 2026-12-03): the record is kept
+# by model at the Infomarchy level whether or not the tracker plugin
+# is seated — the ledger is folded and the projection is written on
+# every completed ask, tracker seated or not, and the agents-usage
+# dir is created if absent. Seating controls only readership:
+# whether anything reads the file. A record that only exists when
+# the desk is enabled is not a record.
 INFOMARCHY_USAGE_ID = "somacomarchy-forma"
-
-
-def infomarchy_present():
-    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-        os.path.expanduser("~"), ".config")
-    plugin = os.path.join(config_home, "omarchy", "plugins",
-                          "nixfred.infomarchy")
-    return os.path.isdir(plugin) or os.path.isdir(
-        os.path.join(state_home(), "infomarchy"))
 
 
 def infomarchy_usage_file():
@@ -313,8 +328,6 @@ def record_infomarchy_usage(model, usage, budget=None):
     estimate, window, answer budget). The entry is a window
     meter, not a subscription limit, and the status text says
     the totals are local lane totals."""
-    if not infomarchy_present():
-        return {"written": False, "reason": "tracker absent"}
     if not isinstance(usage, dict):
         return {"written": False,
                 "reason": "lane reported no usage"}
@@ -996,6 +1009,54 @@ def estimate_prompt_tokens(messages):
     return -(-len(serialized) // PROMPT_CHARS_PER_TOKEN)
 
 
+def compute_budget(messages, capacity, setting):
+    """THE window arithmetic — the one computation the ask
+    and the estimate share (v0.5.6): given the messages an
+    ask would send, the lane's reported capacity (or None),
+    and the panel setting, the budget record {setting,
+    effective, capacity, promptEstimate, threadEstimate}
+    and whether the prompt alone overflows the window (a
+    stated capacity leaving less than the completion floor
+    for the answer). The ask refuses on overflow before
+    any send; the estimate reports the same numbers
+    without sending, so the panel's token meter and the
+    ask can never disagree — agreement is structural, not
+    hoped for. There is no second estimator anywhere."""
+    prompt_estimate = estimate_prompt_tokens(messages)
+    # The thread's share of that estimate: the history
+    # pairs build_messages placed between the two system
+    # messages and the ask — every ask re-sends them (the
+    # Chat history setting), so on a small window the
+    # thread itself is what grows the prompt turn over
+    # turn. Estimated on the same serialized basis.
+    thread_estimate = estimate_prompt_tokens(messages[2:-1]) \
+        if len(messages) > 3 else 0
+    if capacity:
+        room = capacity - prompt_estimate - WINDOW_MARGIN_TOKENS
+        effective = min(setting, room)
+    else:
+        room = None
+        effective = setting
+    budget = {"setting": setting, "effective": effective,
+              "capacity": capacity,
+              "promptEstimate": prompt_estimate,
+              "threadEstimate": thread_estimate}
+    overflow = bool(capacity
+                    and room < COMPLETION_FLOOR_TOKENS)
+    return budget, overflow
+
+
+def lane_card(port):
+    """The estimate's light lane read: health, then the
+    model card — GETs only. The talk check is a send and
+    belongs to the ask; the meter never sends. Returns
+    (card, answering): the card fetch_model_card read (or
+    None), and whether health answered at all."""
+    if _health_failure(port) is not None:
+        return None, False
+    return fetch_model_card(port), True
+
+
 def server_error_text(raw):
     """The server's own words from an error body: an
     OpenAI-shaped error object's message first, then a
@@ -1437,33 +1498,20 @@ def verb_ask(message, script, arg_port):
     # completion budget is what the prompt this ask
     # actually sends leaves in that window, computed
     # BEFORE the send — never by retrying smaller after a
-    # refusal. A lane that reports no capacity keeps the
-    # setting whole (the prompt estimate is still
-    # recorded). When the prompt alone leaves less than
-    # the completion floor, the ask refuses here: no POST
-    # is made, and the reason carries the numbers.
+    # refusal. The arithmetic itself is compute_budget,
+    # the one computation the estimate verb shares, so
+    # the panel's token meter states these same numbers
+    # before Ask is pressed. When the prompt alone
+    # leaves less than the completion floor, the ask
+    # refuses here: no POST is made, and the reason
+    # carries the numbers.
     capacity = model_capacity(lane_detail.get("card"))
-    setting = settings["chatMaxTokens"]
-    prompt_estimate = estimate_prompt_tokens(messages)
-    # The thread's share of that estimate: the history
-    # pairs build_messages placed between the two system
-    # messages and the ask — every ask re-sends them (the
-    # Chat history setting), so on a small window the
-    # thread itself is what grows the prompt turn over
-    # turn. Estimated on the same serialized basis.
-    thread_estimate = estimate_prompt_tokens(messages[2:-1]) \
-        if len(messages) > 3 else 0
-    if capacity:
-        room = capacity - prompt_estimate - WINDOW_MARGIN_TOKENS
-        effective = min(setting, room)
-    else:
-        room = None
-        effective = setting
-    budget = {"setting": setting, "effective": effective,
-              "capacity": capacity,
-              "promptEstimate": prompt_estimate,
-              "threadEstimate": thread_estimate}
-    if capacity and room < COMPLETION_FLOOR_TOKENS:
+    budget, overflow = compute_budget(
+        messages, capacity, settings["chatMaxTokens"])
+    prompt_estimate = budget["promptEstimate"]
+    thread_estimate = budget["threadEstimate"]
+    effective = budget["effective"]
+    if overflow:
         # The thread is named as the cause when it is one:
         # without it, the same ask would leave at least
         # the completion floor in the window.
@@ -1541,6 +1589,54 @@ def verb_ask(message, script, arg_port):
           "usage": usage, "proposals": proposals,
           "tessera": lane, "budget": budget,
           "infomarchy": infomarchy})
+    return 0
+
+
+def verb_estimate(message, script, arg_port):
+    """The token meter's read (v0.5.6): the ask's window
+    arithmetic over the surface state as it stands, plus
+    an optional draft ask — WITHOUT sending anything.
+    The messages are assembled exactly as verb_ask
+    assembles them (same adapter, same thread, same
+    settings) and priced by the same compute_budget, so
+    the meter's numbers ARE the ask's numbers for the
+    same inputs. The lane is read lightly (health + the
+    model card — GETs only; no talk exchange, no POST):
+    capacity is the card's stated window or null, and
+    null is reported as null — the meter invents no
+    window. Prints one JSON object:
+    {surface, promptEstimate, threadEstimate, capacity,
+     effective, setting, headroom, overflow, floor,
+     margin, model, port, answering}
+    headroom is capacity − promptEstimate (what the
+    window leaves before margin and setting), null when
+    the capacity is unknown."""
+    settings = load_settings()
+    port = read_port(arg_port)
+    context = build_context(script)
+    records = read_records()
+    messages = build_messages(context["block"], records, message,
+                              settings["chatHistoryDepth"])
+    card, answering = lane_card(port)
+    capacity = model_capacity(card)
+    budget, overflow = compute_budget(
+        messages, capacity, settings["chatMaxTokens"])
+    print(json.dumps({
+        "surface": SURFACE,
+        "promptEstimate": budget["promptEstimate"],
+        "threadEstimate": budget["threadEstimate"],
+        "capacity": capacity,
+        "effective": budget["effective"],
+        "setting": budget["setting"],
+        "headroom": (capacity - budget["promptEstimate"])
+                    if capacity else None,
+        "overflow": overflow,
+        "floor": COMPLETION_FLOOR_TOKENS,
+        "margin": WINDOW_MARGIN_TOKENS,
+        "model": str(card["id"]) if card else None,
+        "port": port,
+        "answering": answering,
+    }, ensure_ascii=False))
     return 0
 
 
@@ -1971,7 +2067,9 @@ def main(argv):
     args = list(argv[1:])
     if not args:
         print("usage: forma-chat context [--script TEXT] | "
-              "ask [--script TEXT] [--port N] <message...> | thread | "
+              "ask [--script TEXT] [--port N] <message...> | "
+              "estimate [--script TEXT] [--port N] [draft...] | "
+              "thread | "
               "apply-script <record-id> <index> | "
               "run <record-id> <index> [--script TEXT] | "
               "assemble <record-id> <index>",
@@ -2002,6 +2100,27 @@ def main(argv):
                   "message": "forma-chat: empty message"})
             return 0
         return verb_ask(message, script, port)
+    if verb == "estimate":
+        script, rest = _take_opt(rest, "--script")
+        # --port is honored only ahead of the draft: the
+        # draft is free text and may itself begin with
+        # dashes; everything after the options IS the
+        # draft. An empty draft is the point of the verb —
+        # it prices the surface as it stands.
+        port = None
+        if rest[:1] == ["--port"]:
+            if len(rest) < 2:
+                print("forma-chat: --port needs a number",
+                      file=sys.stderr)
+                return 2
+            try:
+                port = int(rest[1])
+            except ValueError:
+                print("forma-chat: --port needs a number",
+                      file=sys.stderr)
+                return 2
+            rest = rest[2:]
+        return verb_estimate(" ".join(rest).strip(), script, port)
     if verb == "thread":
         return verb_thread()
     if verb == "assemble":
