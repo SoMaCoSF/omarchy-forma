@@ -64,6 +64,16 @@ import qs.Commons
 // Image source carries a per-run nonce with caching off, so
 // a run is never shown an earlier model's picture.
 //
+// STATE/DOCS (v0.4.8): the Docs read streams through
+// bin/forma-doc as bounded line records — the one-shot
+// cat of the 9,121-char README into a wait-for-end
+// collector rendered blank on the real shell while the
+// same chain filled under the rig — and the State tab's
+// verdict line is one channel (verdictLine()) with
+// precedence, so a failed check can never stand over a
+// stale "already current" again. Both seats name their
+// failures in place, never as silence.
+//
 // Two updates live in this panel and are never the same
 // thing: the ENGINE install/refresh (Server tab,
 // bin/forma-install, the pinned forma build) and the PLUGIN
@@ -107,7 +117,7 @@ Item {
   readonly property string chatPath: pluginDir + "bin/forma-chat"
   readonly property string updateCheckPath: pluginDir + "bin/forma-update-check"
   readonly property string updatePath: pluginDir + "bin/forma-update"
-  readonly property string docsDir: pluginDir + "docs"
+  readonly property string docPath: pluginDir + "bin/forma-doc"
 
   // Tab seats (SOM-DOC-11039): the active tab is part of the
   // panel's state slice — persisted through bin/forma-state,
@@ -120,11 +130,30 @@ Item {
   // different thing, on the Server tab.
   property var updateCheck: null
   property string updateVerdict: ""
+  // The check verb's stderr tail, kept beside a failed
+  // check so an unreadable result names its evidence
+  // instead of standing as a bare generic line.
+  property string updateCheckDetail: ""
 
   // Docs seat (DC1–DC4): the selected shipped doc and its
   // text, read from the tree at selection time — no copy.
+  // The read STREAMS (bin/forma-doc emits the document as
+  // bounded line records, the chat event discipline): the
+  // one-shot `cat` into a wait-for-end collector rendered
+  // blank on the real shell (founder's box, 2026-12-03)
+  // while the same chain filled under the rig, whose
+  // collector is a reimplementation — no single large
+  // delivery is ever trusted to survive the collector
+  // intact. docSeq tags each read; records from any other
+  // read are refused, so a reselect can never interleave
+  // two documents. docSettled marks a read that reached
+  // its done/error record; a stream that ends unsettled
+  // is named in the tab, never left blank.
   property string docName: ""
   property string docText: ""
+  property int docSeq: 0
+  property bool docSettled: true
+  property string docPending: ""
 
   // Chat surface state (SOM-DOC-11018, the native chat call on
   // this surface): the thread as bin/forma-chat reports it, and
@@ -336,6 +365,7 @@ Item {
 
   function checkUpdate() {
     if (updateCheckProcess.running) return
+    root.updateCheckDetail = ""
     updateCheckProcess.running = true
   }
 
@@ -357,8 +387,21 @@ Item {
       return "This build (" + current + ") is ahead of the published "
         + upstream + " — nothing to install"
     if (state === "unknown")
-      return "Could not check — " + (reason || "no reason given")
+      return "Could not check — " + root.updateUnknownReason(reason)
     return "Not checked yet — Check reads the repo's manifest and says which of current / available / ahead / unknown this panel is."
+  }
+
+  // The reason an unreadable check carries: the verb's own
+  // reason when it produced one; when it produced nothing
+  // readable at all, its stderr tail rides along — the
+  // failure's evidence on the surface, not a bare generic.
+  function updateUnknownReason(reason) {
+    var base = reason || "no reason given"
+    if (base === "the check verb returned no readable result"
+        && root.updateCheckDetail !== "")
+      return base + " (the verb's stderr: "
+        + root.updateCheckDetail + ")"
+    return base
   }
 
   function updateReadout() {
@@ -388,15 +431,84 @@ Item {
     return root.updateGloss("unchecked", null, probe.pluginVersion, "?")
   }
 
+  // The State tab's verdict line — ONE channel, with
+  // precedence, so the surface can never contradict
+  // itself (founder's box, 2026-12-03: a failed check
+  // read "Could not check" on the identity line while
+  // the verdict line below it still showed the persisted
+  // "verdict: already current" from an earlier apply —
+  // two unconnected channels rendered as one truth).
+  // A check run this session outranks the persisted
+  // apply verdict: when it could not run, the line says
+  // exactly that and no currency is claimed; when it
+  // read, the line is the apply verdict if one followed,
+  // else the check's own gloss. The persisted verdict
+  // (probe.cfgLastVerdict) shows only before any check
+  // this session — it is a past act's record, labeled by
+  // the readout above it as the last check this panel ran.
+  function verdictLine() {
+    if (root.updateCheck) {
+      var c = root.updateCheck.components
+        && root.updateCheck.components[0]
+      if (root.updateCheck.state === "unknown")
+        return "verdict: the update check could not run — "
+          + root.updateUnknownReason(c ? c.reason : null)
+      if (root.updateVerdict !== "")
+        return root.updateVerdict
+      return "check — " + root.updateReadout()
+    }
+    if (root.updateVerdict !== "")
+      return root.updateVerdict
+    return probe.cfgLastVerdict
+  }
+
   // ---- docs seat (SOM-DOC-11039, DC1–DC4) -------------------
 
   function loadDoc(name) {
+    root.docSeq = root.docSeq + 1
     root.docName = name
-    var path = name === "docs/HARVEST-VERDICT.md"
-      ? docsDir + "/HARVEST-VERDICT.md"
-      : pluginDir + name
-    docProcess.command = ["cat", path]
+    root.docText = ""
+    if (docProcess.running) {
+      // A read is in flight: its records are already
+      // refused (the seq just moved), and the wanted
+      // read starts the moment it ends. The panel never
+      // kill-and-restarts the process in one breath —
+      // a running=false -> true toggle can drop the
+      // start on a Process implementation that clears
+      // its running flag only when the kill lands.
+      root.docPending = name
+    } else {
+      root.docPending = ""
+      root.startDoc()
+    }
+  }
+
+  function startDoc() {
+    root.docSettled = false
+    docProcess.command = [docPath, root.docName,
+                          String(root.docSeq)]
     docProcess.running = true
+  }
+
+  // One streamed record from bin/forma-doc. Records from
+  // any read but the current one (seq mismatch) are
+  // refused — a killed read's late lines never land in
+  // the newly selected document.
+  function onDocEvent(line) {
+    var ev = root.parseJson(line)
+    if (!ev || ev.seq !== root.docSeq) return
+    if (ev.event === "chunk") {
+      root.docText = root.docText + String(ev.text || "")
+    } else if (ev.event === "error") {
+      root.docText = String(ev.reason
+        || (root.docName + " could not be read from the installed tree"))
+      root.docSettled = true
+    } else if (ev.event === "done") {
+      if (Number(ev.bytes || 0) === 0)
+        root.docText = root.docName
+          + " is empty in the installed tree — there is nothing to read."
+      root.docSettled = true
+    }
   }
 
   function fmtBytes(v) {
@@ -638,6 +750,14 @@ Item {
           components: [{ reason: "the check verb returned no readable result" }] }
       }
     }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var t = String(text || "").trim()
+        if (t !== "")
+          root.updateCheckDetail = t.split("\n").pop()
+      }
+    }
   }
 
   Process {
@@ -666,10 +786,24 @@ Item {
   Process {
     id: docProcess
     running: false
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: function (text) {
-        root.docText = String(text || "")
+    stdout: SplitParser {
+      onRead: function (line) { root.onDocEvent(line) }
+    }
+    onRunningChanged: {
+      if (running) return
+      if (root.docPending !== "") {
+        // The wanted read starts now that the abandoned
+        // one has actually ended (see loadDoc).
+        root.docPending = ""
+        root.startDoc()
+      } else if (!root.docSettled && root.docName !== "") {
+        // A stream that ends without its done/error
+        // record (the verb died mid-read) is named in
+        // the tab — the chat ask's never-silent
+        // discipline, DC side.
+        root.docText = root.docName
+          + " could not be read from the installed tree"
+          + " — the read ended before it completed."
       }
     }
   }
@@ -1852,9 +1986,13 @@ Item {
 
               TextEdit {
                 Layout.fillWidth: true
-                visible: root.updateVerdict !== "" || probe.cfgLastVerdict !== ""
-                text: root.updateVerdict !== ""
-                  ? root.updateVerdict : probe.cfgLastVerdict
+                // One channel, verdictLine()'s precedence:
+                // a check run this session — failed or read —
+                // outranks the persisted apply verdict, so
+                // the line can never claim a currency the
+                // check above it just failed to confirm.
+                visible: root.verdictLine() !== ""
+                text: root.verdictLine()
                 readOnly: true
                 selectByMouse: true
                 color: Color.foreground

@@ -1076,3 +1076,150 @@ receipt's absence.
   every wave before. The panel-reopen behavior is proven
   at the data layer (the probe reads files, not a panel
   instance) and pinned structurally in the panel source.
+
+## Streamed docs + the verdict line's one channel — v0.4.8 (2026-12-03)
+
+Founder box evidence, 2026-12-03 ~04:40 PT (forma
+0.4.4): two state-reading defects in one sitting. The
+Docs tab rendered its buttons and the "README.md — from
+the installed tree" label over an EMPTY body. And the
+State tab contradicted itself in adjacent lines:
+"Plugin update state: Could not check — the check verb
+returned no readable result", the Update panel button
+greyed, and directly below, "verdict: already current
+(0.4.4)".
+
+**Defect 1 — the blank Docs tab.** The fleet Docs
+audit drove the real Panel.qml in the qml-rig and
+proved the loader chain sound there: `cat` ->
+wait-for-end StdioCollector -> docText -> TextEdit
+filled with the full README (9,121 chars) and
+rendered. The rig's collector is a reimplementation,
+so the device blank lives in the REAL Quickshell side
+of that chain — the one delivery the rig cannot
+reproduce is the single large read. Root, as far as
+the evidence reaches: the docs seat trusted one
+9 KB delivery to survive a wait-for-end collector
+intact, and — independently, by construction — the
+seat had NO failure channel at all: cat's stderr was
+uncollected, its exit unchecked, an empty result
+indistinguishable from an empty document, so whatever
+the device did, the surface's only possible answer
+was silence. The fix removes the giant read instead
+of debugging the collector from here:
+
+- New verb bin/forma-doc: reads ONE of the closed
+  shipped-doc set (README.md, BUILD.md,
+  docs/HARVEST-VERDICT.md — nothing outside the tree
+  is reachable) and streams it as JSON-lines records
+  in the forma-chat event discipline: begin, chunk
+  (at most 1024 chars, line-boundary splits, a longer
+  line hard-split), done {bytes, chunks}; a missing
+  or unreadable file is ONE error record naming the
+  file and the OS error. Records carry the read's
+  sequence number.
+- Panel: docProcess is a SplitParser feeding
+  onDocEvent; chunks append only when their seq is
+  the current read's, so a reselect can never
+  interleave two documents. A reselect while a read
+  is in flight QUEUES (docPending) and starts when
+  the running read actually ends — the panel never
+  kill-and-restarts in one breath (a running=false ->
+  true toggle in the same breath dropped the start
+  outright under the rig's Process, whose running
+  flag clears only when the kill lands; the pending
+  shape is safe on both implementations). An error
+  record lands its named reason in the tab; a done
+  with zero bytes shows "<name> is empty in the
+  installed tree"; a stream that ends with neither
+  record is named by the stream-end guard. No path
+  leaves the tab silently blank.
+
+**Defect 2 — the self-contradicting State tab.**
+Two roots, both proven:
+
+- (a) The check verb could die without printing.
+  bin/forma-update-check's contract is one JSON
+  object on stdout on every path, but the clone
+  fallback's shutil.rmtree / os.makedirs were
+  unguarded: an OSError there raised out of check()
+  and the process exited 1 with ZERO stdout bytes
+  (reproduced against the pre-fix bytes: a state
+  dir under a regular file gives an 18-line stderr
+  traceback and empty stdout; the panel's synthetic
+  "no readable result" was the only report that
+  evidence allowed). Fixed: the clear/create steps
+  degrade into the (False, action, error) result,
+  and main() wraps check() so ANY unexpected failure
+  still prints exactly one JSON object — state
+  unknown, the failure named — and persists it.
+  The panel also keeps the verb's stderr tail
+  (updateCheckDetail) beside a failed check, so
+  when the generic line does appear, its evidence
+  rides with it.
+- (b) The verdict line had two channels and no
+  precedence. The identity line read the session
+  check; the verdict TextEdit fell back to
+  probe.cfgLastVerdict — the persisted lastVerdict
+  written by bin/forma-update (an earlier APPLY
+  act) — so a fresh failed check never displaced a
+  stale currency claim. Fixed: verdictLine() is the
+  one channel. A check run this session outranks
+  the persisted verdict: state unknown -> the line
+  says the check could not run, with its reason,
+  and claims no currency; a read check -> the apply
+  verdict if one followed, else the check's own
+  gloss ("check — Up to date (0.4.4)"). The
+  persisted verdict shows only before any check
+  this session, under a readout that labels it the
+  last check this panel ran. The Update button's
+  enablement already followed the session check
+  and is unchanged.
+
+**Fixtures.** tests/test_forma_state_docs.py +
+tests/qml_state_docs_check.py (rig-driven, the
+gate's stated-skip discipline when no rig is
+reachable; the rig scenarios run against a fixture
+tree whose probe carries the box's exact persisted
+state — updateState current, lastVerdict "verdict:
+already current (0.4.4)"):
+
+- forma-doc: the tree's README streams and
+  reassembles byte-exact with every chunk within
+  the bound and the done record's bytes/chunks
+  agreeing; an unknown name and a missing file each
+  produce exactly one named error record; an empty
+  file produces begin/done with zero chunks.
+- Update-check hardening: clone_or_pull against a
+  parent under a regular file degrades instead of
+  raising; the full box branch (primary fetch dead
+  + clone parent uncreatable) prints exactly one
+  JSON object, state unknown, reason naming the
+  failure, exit 0.
+- Rig scenarios (7): docs (a >9,000-char fixture
+  README lands EXACTLY — head and tail markers —
+  and BUILD.md and the harvest verdict load
+  exactly); docs-missing (the named could-not-be-
+  read state); docs-empty (the named empty state);
+  docs-reselect (two loadDoc calls back to back end
+  on the last selection's exact body — this
+  scenario convicted the kill-and-restart shape
+  during the build); state-current (verdictLine
+  speaks in the check's own words, no persisted
+  line leaks in); state-garbage (could-not-run
+  verdict, no "already current" anywhere despite
+  the probe's persisted verdict); state-stderr.
+- Named rig seam (state-stderr): rig_types'
+  Process reads only standard output and never
+  delivers stderr to a collector, so that scenario
+  drives the check with a stderr-dying verb and
+  then sets updateCheckDetail the way the real
+  shell's stderr collector delivers it, asserting
+  the composition. The delivery itself is
+  real-Quickshell behavior — the same class of rig
+  limit the Docs audit named for StdioCollector.
+- The QML load gate stays green on the edited
+  panel. Suite green in tree and from a fresh
+  clone (tallies in the ship commit).
+- QML rendering: UNVERIFIED until the founder's
+  box, as every wave before.

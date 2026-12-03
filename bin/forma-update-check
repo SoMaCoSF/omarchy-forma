@@ -141,10 +141,25 @@ def clone_or_pull(url, dest, runner=None):
                 return True, "pull", None
             return False, "pull", ("git pull failed (exit %s): %s"
                                    % (rc, _tail(out)))
-        shutil.rmtree(dest)
-    elif os.path.isdir(dest):
-        shutil.rmtree(dest)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    # A stale clone (or a non-clone dir) at dest is cleared
+    # before re-cloning — but a clear that fails (a locked
+    # or root-owned file on the box) degrades into the
+    # result like every other failure; it never raises
+    # out of the check and leaves stdout empty, which the
+    # panel can only report as a bare generic line.
+    if os.path.isdir(dest):
+        try:
+            shutil.rmtree(dest)
+        except OSError as exc:
+            return False, "clone", ("the stale clone at %s "
+                                     "could not be cleared: %s"
+                                     % (dest, exc))
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+    except OSError as exc:
+        return False, "clone", ("the clone parent at %s could "
+                                 "not be created: %s"
+                                 % (os.path.dirname(dest), exc))
     rc, out = runner(["git", "clone", url, dest])
     if rc != 0:
         return False, "clone", ("git clone failed (exit %s): %s"
@@ -264,7 +279,33 @@ def check():
 
 
 def main():
-    print(json.dumps(check()))
+    try:
+        result = check()
+    except Exception as exc:
+        # The contract is one JSON object on stdout on EVERY
+        # path. An unexpected failure inside the check is a
+        # state-unknown result with the failure named —
+        # never a traceback on stderr and an empty stdout,
+        # which the panel can only render as "no readable
+        # result" with the evidence lost.
+        result = {
+            "contract": 1,
+            "pluginId": PLUGIN_ID,
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "state": "unknown",
+            "components": [{
+                "name": "plugin",
+                "current": {"version": None, "pin": None},
+                "upstream": {"version": None, "pin": None,
+                             "source": None, "graded": None},
+                "checked": False,
+                "state": "unknown",
+                "reason": "the check itself failed: %s: %s"
+                          % (type(exc).__name__, exc),
+            }],
+        }
+        persist("unknown", result["components"][0]["reason"])
+    print(json.dumps(result))
     return 0
 
 

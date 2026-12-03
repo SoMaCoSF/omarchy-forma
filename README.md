@@ -9,7 +9,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.4.7
+- **Version:** 0.4.8
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
