@@ -1,0 +1,965 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11018 | somacomarchy.forma | SoMaCoSF
+"""somacomarchy.forma chat: the native chat call (SOM-DOC-11018)
+on the forma surface — a thread-aware conversation with the
+local Tessera model, inside the Forma panel, that knows what
+surface it is talking in.
+
+This is instance #2 of the fleet chat contract
+(~/workspace/omarchy-plugin/CHAT-CONTRACT.md). The forma
+surface registration:
+
+  surface id:    "forma"
+  display name:  "Forma"
+  adapter:       build_context() below (this file, separable)
+  vocabulary:    pipe-script (edit) · run (act) · geometry (design)
+  thread key:    surface "forma" — chat-thread.jsonl in this
+                 plugin's state dir, records in the imbuuid-mem
+                 envelope (kind conversation / note,
+                 body.surface = "forma"), per-line tolerant,
+                 importable by imbuuid-mem's mem-import.
+
+The context adapter emits ONLY what the panel already holds:
+the installed forma's version + pin, the panel's current
+script, and the latest run receipts from state/runs/ (the
+measured verdicts forma-run persists: watertight / manifold /
+genus / volume / bbox lines as forma's --json output carries
+them). It reads no other plugin's state, no settings file, no
+memory store. An adapter may emit less than its surface knows,
+never more than its rules allow — forma's rule is this closed
+list.
+
+Proposals: the model answers in prose and may attach typed
+proposals as fenced ```forma-proposal JSON blocks. The chat
+extracts and validates them; NOTHING executes from a reply.
+Execution is always the person's tap in the panel, run through
+this plugin's own verbs:
+
+  - pipe-script: apply-script returns the script payload; the
+    PANEL puts it in the editor. Applying never runs it — eval
+    stays a separate tap (the panel's own Eval, or a run
+    proposal the person taps after seeing the script).
+  - run: forma-chat run executes bin/forma-run <subcommand>
+    (eval / render / draw) on the panel's current script; the
+    measured envelope returns into the thread as a system note.
+  - geometry: a DESIGN-class card toward the headless Blender
+    lane (SOM-DOC-10905: records -> kernel derivation ->
+    Blender assembly). That pipe is not built into this plugin,
+    so a geometry proposal states what it WOULD invoke and can
+    never execute here — run refuses it by kind.
+
+Nothing is ever sent by this verb or by the panel: no network
+egress beyond the loopback model endpoint, no publishing, no
+filing. Ask executes nothing; apply-script moves text into the
+editor; run executes one forma-run the person tapped.
+
+Serving contract (the fleet's one): the port file in the
+tessera state dir ($TESSERA_STATE_DIR/port, 8080 when absent),
+the model from GET /v1/models (never invented),
+POST /v1/chat/completions streamed with one whole retry. When
+no model answers, one error event names the state and the
+route (start it from the Tessera panel). Nothing fails
+silently.
+
+Settings are the panel's (bin/forma-state): chatMaxTokens,
+chatHistoryDepth. No file editing.
+
+Usage:
+  forma-chat context [--script TEXT]
+  forma-chat ask [--script TEXT] [--port N] <message...>
+  forma-chat thread
+  forma-chat apply-script <record-id> <index>
+  forma-chat run <record-id> <index> [--script TEXT]
+
+Output for ask: the conversation harness's JSON-lines events
+(meta / delta / done / error). context / thread / apply-script
+/ run print one JSON object. Exit 0 for every handled outcome;
+2 is usage error.
+"""
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SURFACE = "forma"
+PIN = "ead121e73d28bb0b7fd02a2b6e63fa5e7c076fb8"
+
+DEFAULTS = {"chatMaxTokens": 8192, "chatHistoryDepth": 8}
+MAX_TOKENS_FLOOR, MAX_TOKENS_CEIL = 256, 32768
+HISTORY_FLOOR, HISTORY_CEIL = 0, 50
+HTTP_TIMEOUT = 5
+ASK_TIMEOUT = 600
+RUN_TIMEOUT = 150
+MAX_PROPOSALS = 4
+SCRIPT_CONTEXT_CAP = 4000
+RECEIPTS_IN_CONTEXT = 3
+
+SYSTEM = """You are the local agent on the Forma surface of this person's Omarchy box. Forma (wrong-nebula/forma) is a pure-Rust polyhedral modeling engine: you work in Forma-Pipe scripts, and the panel runs them through forma's one-shot CLI — eval (strict, transactional, watertight-manifold CSG; exports GLB), render (PNG), draw (dimensioned SVG). Every eval returns measured receipts (watertight, non-manifold count, genus, volume, bbox); trust the receipts in your context over your own expectations, and say when a receipt contradicts what you intended.
+
+You may attach typed proposals to a reply as fenced blocks, one JSON object per block, in exactly this form:
+```forma-proposal
+{"kind": "pipe-script", "script": "<the full Forma-Pipe script>", "mode": "replace"}
+```
+```forma-proposal
+{"kind": "run", "subcommand": "eval"}
+```
+```forma-proposal
+{"kind": "geometry", "label": "<short name>", "detail": "<what the headless Blender lane would assemble from the derived geometry, and from which records>"}
+```
+Kinds: "pipe-script" proposes editor content (mode "replace" or "append"); applying it is the person's tap and never runs it. "run" proposes one forma CLI run (subcommand eval, render, or draw) on the current script; it executes only on the person's tap, and its measured result returns to the thread as a system note. "geometry" is a design-class proposal toward the headless Blender assembly lane: it states what that lane WOULD invoke; it cannot execute here, so never claim geometry was created in Blender, and never present a geometry proposal as a run.
+
+Laws you never break: nothing you say executes anything — proposals are offers, the person's tap is the act. Nothing is ever sent or published by you or by this panel. Never claim a run happened, a script was applied, or a receipt says something until a system note in the thread says so. Answer plainly and briefly; when you propose a script, keep the prose around it short."""
+
+
+# ----------------------------------------------------------------
+# Paths (read from the environment at call time, so tests can
+# isolate state — the estate harness pattern).
+
+def state_home():
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+
+
+def state_dir():
+    return os.environ.get("FORMA_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "forma")
+
+
+def tessera_state_dir():
+    return os.environ.get("TESSERA_STATE_DIR") or os.path.join(
+        state_home(), "omarchy", "tessera")
+
+
+def thread_file():
+    return os.path.join(state_dir(), "chat-thread.jsonl")
+
+
+def runs_dir():
+    return os.path.join(state_dir(), "runs")
+
+
+def clamp(value, floor, ceil):
+    return max(floor, min(ceil, value))
+
+
+def load_settings():
+    """Chat settings from the panel's own store (bin/forma-state
+    get); defaults when the store or the keys are absent."""
+    settings = dict(DEFAULTS)
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-state"), "get"],
+            capture_output=True, text=True, timeout=10)
+        raw = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return settings
+    if not isinstance(raw, dict):
+        return settings
+    if isinstance(raw.get("chatMaxTokens"), int):
+        settings["chatMaxTokens"] = clamp(raw["chatMaxTokens"],
+                                          MAX_TOKENS_FLOOR,
+                                          MAX_TOKENS_CEIL)
+    if isinstance(raw.get("chatHistoryDepth"), int):
+        settings["chatHistoryDepth"] = clamp(raw["chatHistoryDepth"],
+                                             HISTORY_FLOOR, HISTORY_CEIL)
+    return settings
+
+
+# ----------------------------------------------------------------
+# THE CONTEXT ADAPTER (the contract's separable piece).
+#
+# build_context(script) -> {"block": str, "parts": {...}}
+#
+# Emissions, closed list — the panel's own state and nothing
+# else:
+#   1. engine line: installed forma version + pin vs the
+#      plugin's pin (from install.json + `forma version`), or
+#      the honest "not installed" line.
+#   2. the current script: the text the panel passes in (its
+#      editor content), else the newest run's script in runs/,
+#      else a stated absence.
+#   3. the latest run receipts (newest RECEIPTS_IN_CONTEXT):
+#      each reduced to verdict lines — subcommand, ok/exit, ms,
+#      outputs, and the measured lines extracted from the eval
+#      stdout (watertight / non-manifold / genus / volume /
+#      bbox / verts / faces, as forma's --json carries them).
+
+_MEASURE_KEYS = (
+    ("watertight", ("watertight", "wt")),
+    ("non-manifold", ("non_manifold", "nonmanifold", "nm")),
+    ("genus", ("genus", "euler_genus", "g")),
+    ("volume", ("volume", "vol")),
+    ("bbox", ("bbox", "bounding_box", "bounds")),
+    ("verts", ("verts", "vertices")),
+    ("faces", ("faces",)),
+)
+
+
+def _measure_lines(stdout):
+    """Measured verdict lines from one eval's stdout. forma's
+    --json output is parsed when it parses; known measurement
+    keys are pulled wherever they sit in the object. When the
+    stdout is not JSON, its first non-empty lines are carried
+    verbatim (bounded) — a receipt is quoted, never paraphrased
+    into numbers it does not contain."""
+    text = (stdout or "").strip()
+    if not text:
+        return []
+    parsed = None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return [line.strip()[:160] for line in text.splitlines()
+                if line.strip()][:3]
+    flat = {}
+
+    def walk(obj, prefix=""):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                walk(value, key.lower())
+        elif isinstance(obj, (int, float, bool, str)):
+            flat.setdefault(prefix, obj)
+
+    walk(parsed)
+    lines = []
+    for label, keys in _MEASURE_KEYS:
+        for key in keys:
+            if key in flat:
+                value = flat[key]
+                if isinstance(value, bool):
+                    value = "yes" if value else "no"
+                lines.append("%s: %s" % (label, value))
+                break
+    if not lines:
+        return [text[:200]]
+    return lines
+
+
+def verdict_lines(envelope):
+    """One run receipt reduced to the lines a reader (or a
+    model) needs: what ran, whether it held, what it produced,
+    what it measured."""
+    if not isinstance(envelope, dict):
+        return ["unreadable run receipt"]
+    sub = envelope.get("subcommand") or "run"
+    if envelope.get("ok"):
+        head = "%s · ok · %s ms" % (sub, envelope.get("ms", "?"))
+    else:
+        head = "%s · FAILED · %s" % (
+            sub, envelope.get("error") or "no detail")
+    lines = [head]
+    for out in envelope.get("outputs") or []:
+        if isinstance(out, dict):
+            lines.append("  %s: %s bytes" % (out.get("kind") or "out",
+                                             out.get("bytes", "?")))
+    for line in _measure_lines(envelope.get("stdout")):
+        lines.append("  " + line)
+    if not envelope.get("ok") and envelope.get("stderr"):
+        tail = str(envelope["stderr"]).strip().splitlines()
+        if tail:
+            lines.append("  stderr: " + tail[-1][:160])
+    return lines
+
+
+def read_receipts(limit=RECEIPTS_IN_CONTEXT):
+    """The newest run receipts in runs/, newest first. A receipt
+    file that does not parse is skipped, never fatal."""
+    runs = runs_dir()
+    try:
+        names = [n for n in os.listdir(runs)
+                 if n.endswith(".receipt.json")]
+    except OSError:
+        return []
+    paths = [os.path.join(runs, n) for n in names]
+    paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    receipts = []
+    for path in paths[:limit]:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                envelope = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(envelope, dict):
+            receipts.append(envelope)
+    return receipts
+
+
+def latest_run_script():
+    """The newest run's script text in runs/, or None."""
+    runs = runs_dir()
+    try:
+        names = [n for n in os.listdir(runs) if n.endswith(".forma")]
+    except OSError:
+        return None
+    if not names:
+        return None
+    paths = [os.path.join(runs, n) for n in names]
+    paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    try:
+        with open(paths[0], "r", encoding="utf-8",
+                  errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def engine_line():
+    """Installed forma: version + pin standing, from the
+    install receipt and the binary's own version answer."""
+    receipt_path = os.path.join(state_dir(), "install.json")
+    binary = os.path.join(state_dir(), "bin", "forma")
+    receipt = None
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            receipt = json.load(fh)
+    except (OSError, ValueError):
+        receipt = None
+    if not receipt or not (os.path.isfile(binary)
+                           and os.access(binary, os.X_OK)):
+        return "engine: forma is not installed on this surface yet"
+    version = ""
+    try:
+        out = subprocess.run([binary, "version"], capture_output=True,
+                             text=True, timeout=10)
+        version = (out.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        version = ""
+    pin = str(receipt.get("pin") or "")
+    standing = "current" if pin == PIN else "STALE (plugin pin %s)" \
+        % PIN[:7]
+    return "engine: %s · pin %s (%s)" % (
+        version or "forma (version unanswered)", pin[:7] or "?",
+        standing)
+
+
+def build_context(script=None):
+    """The adapter. Given the panel's current script (or None),
+    emit the forma surface's context block. Closed emissions:
+    engine line, current script, latest receipts — nothing the
+    panel does not already hold."""
+    parts = {"engine": engine_line()}
+    if script is None:
+        script = latest_run_script()
+        parts["scriptSource"] = "latest run" if script else "none"
+    else:
+        parts["scriptSource"] = "panel editor"
+    parts["script"] = script
+    receipts = read_receipts()
+    parts["receipts"] = [verdict_lines(r) for r in receipts]
+
+    lines = ["Forma surface state (somacomarchy.forma — this "
+             "panel's own state, nothing else):",
+             "- " + parts["engine"]]
+    if script:
+        shown = script
+        note = ""
+        if len(shown) > SCRIPT_CONTEXT_CAP:
+            shown = shown[:SCRIPT_CONTEXT_CAP]
+            note = " [truncated at %d chars for context]" \
+                % SCRIPT_CONTEXT_CAP
+        lines.append("- current script (%s)%s:"
+                     % (parts["scriptSource"], note))
+        lines.append("```forma")
+        lines.append(shown)
+        lines.append("```")
+    else:
+        lines.append("- current script: none yet (the editor is "
+                     "empty and no run is recorded)")
+    if receipts:
+        lines.append("- latest run receipts (newest first):")
+        for verdict in parts["receipts"]:
+            for i, line in enumerate(verdict):
+                lines.append(("  · " if i == 0 else "    ") + line)
+    else:
+        lines.append("- latest run receipts: none yet")
+    return {"block": "\n".join(lines), "parts": parts}
+
+
+# ----------------------------------------------------------------
+# Thread records: the imbuuid-mem envelope, kind conversation /
+# note, body.surface = "forma", per-line tolerant, append-only.
+
+def mint_id():
+    """A PROVISIONAL IMBUUID-shaped id (version nibble 8),
+    minted locally from os.urandom — the harness posture: it
+    keys this local log only and claims no substrate
+    authority."""
+    raw = bytearray(os.urandom(16))
+    raw[6] = (raw[6] & 0x0F) | 0x80
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    hexed = raw.hex()
+    return "%s-%s-%s-%s-%s" % (hexed[0:8], hexed[8:12], hexed[12:16],
+                               hexed[16:20], hexed[20:32])
+
+
+def append_record(kind, summary, body):
+    record = {
+        "id": mint_id(),
+        "idStatus": "PROVISIONAL",
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "kind": kind,
+        "summary": summary,
+        "body": body,
+    }
+    path = thread_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, (json.dumps(record, ensure_ascii=False) + "\n")
+                 .encode("utf-8"))
+    finally:
+        os.close(fd)
+    return record
+
+
+def read_records():
+    """All thread records, oldest first, per-line tolerant: a
+    line that does not parse is skipped, never fatal."""
+    records = []
+    try:
+        with open(thread_file(), "r", encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return records
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) \
+                and record.get("kind") in ("conversation", "note"):
+            records.append(record)
+    return records
+
+
+def thread_items(records):
+    """Flatten records for the panel: one item per record, each
+    proposal annotated with its applied / ran state, resolved
+    from the note records."""
+    applied = {}
+    ran = {}
+    for record in records:
+        body = record.get("body") or {}
+        if record.get("kind") != "note":
+            continue
+        if body.get("appliedFor"):
+            applied[(body["appliedFor"], body.get("index"))] = True
+        if body.get("ranFor"):
+            ran[(body["ranFor"], body.get("index"))] = body.get("exit")
+    items = []
+    for record in records:
+        body = record.get("body") or {}
+        if record.get("kind") == "note":
+            items.append({
+                "id": record.get("id"), "ts": record.get("ts"),
+                "kind": "note", "text": body.get("text") or "",
+            })
+            continue
+        proposals = []
+        for idx, prop in enumerate(body.get("proposals") or []):
+            prop = dict(prop)
+            prop["index"] = idx
+            prop["applied"] = bool(
+                applied.get((record.get("id"), idx)))
+            prop["ran"] = (record.get("id"), idx) in ran
+            prop["runExit"] = ran.get((record.get("id"), idx))
+            proposals.append(prop)
+        items.append({
+            "id": record.get("id"), "ts": record.get("ts"),
+            "kind": "conversation", "surface": SURFACE,
+            "model": body.get("model") or "",
+            "prompt": body.get("prompt") or "",
+            "reply": body.get("reply") or "",
+            "proposals": proposals,
+        })
+    return items
+
+
+# ----------------------------------------------------------------
+# Proposals: extraction + validation. A proposal is a fenced
+# ```forma-proposal block holding one JSON object. Invalid
+# blocks stay prose. At most MAX_PROPOSALS are extracted.
+
+_RISK = {"pipe-script": "edit", "run": "act", "geometry": "design"}
+
+
+def _validate_proposal(raw):
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind")
+    if kind == "pipe-script":
+        script = raw.get("script")
+        if not isinstance(script, str) or not script.strip():
+            return None
+        mode = raw.get("mode") if raw.get("mode") in (
+            "replace", "append") else "replace"
+        return {"kind": kind, "risk": _RISK[kind],
+                "label": raw.get("label")
+                or ("Replace the editor script"
+                    if mode == "replace" else "Append to the editor"),
+                "script": script, "mode": mode}
+    if kind == "run":
+        sub = raw.get("subcommand")
+        if sub not in ("eval", "render", "draw"):
+            return None
+        return {"kind": kind, "risk": _RISK[kind],
+                "label": raw.get("label") or ("Run forma " + sub),
+                "subcommand": sub,
+                "runVerb": "bin/forma-run"}
+    if kind == "geometry":
+        label = raw.get("label")
+        if not isinstance(label, str) or not label.strip():
+            return None
+        detail = raw.get("detail")
+        return {"kind": kind, "risk": _RISK[kind], "label": label,
+                "detail": detail if isinstance(detail, str) else "",
+                "wouldInvoke": "the headless Blender assembly lane "
+                               "(blender --background --python) fed "
+                               "by the derived GLB + manifest — not "
+                               "built into this plugin"}
+    return None
+
+
+def extract_proposals(reply):
+    """Typed proposals from a reply, in order, capped. A block
+    that does not parse or does not validate is not a proposal —
+    it stays text."""
+    proposals = []
+    if not reply:
+        return proposals
+    lines = reply.splitlines()
+    i = 0
+    while i < len(lines) and len(proposals) < MAX_PROPOSALS:
+        if lines[i].strip() == "```forma-proposal":
+            j = i + 1
+            buf = []
+            while j < len(lines) and lines[j].strip() != "```":
+                buf.append(lines[j])
+                j += 1
+            if j < len(lines):
+                try:
+                    raw = json.loads("\n".join(buf))
+                except ValueError:
+                    raw = None
+                prop = _validate_proposal(raw)
+                if prop:
+                    proposals.append(prop)
+                i = j
+        i += 1
+    return proposals
+
+
+# ----------------------------------------------------------------
+# Serving contract (the fleet's one — same shape as
+# conversation-ask / ryd-chat): port file, model from
+# GET /v1/models, POST /v1/chat/completions streamed with one
+# whole retry.
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def read_port(arg_port):
+    if arg_port:
+        return arg_port
+    try:
+        with open(os.path.join(tessera_state_dir(), "port"),
+                  "r", encoding="utf-8") as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return 8080
+
+
+def fetch_model(port):
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/v1/models" % port,
+                timeout=HTTP_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        cards = data.get("data") or []
+        if cards and isinstance(cards[0], dict) and cards[0].get("id"):
+            return str(cards[0]["id"])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def parse_sse(lines):
+    """Yield (content, reasoning, finish, usage) per SSE chunk.
+    Tolerant: blank lines, comments and unparseable payloads are
+    skipped (the conversation harness's parser, same contract)."""
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if payload == "[DONE]":
+            return
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        usage = chunk.get("usage")
+        choices = chunk.get("choices") or []
+        if not choices:
+            if usage:
+                yield "", "", None, usage
+            continue
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        delta = choice.get("delta") or choice.get("message") or {}
+        yield (delta.get("content") or "",
+               delta.get("reasoning_content") or "",
+               choice.get("finish_reason"), usage)
+
+
+class _StreamRefused(Exception):
+    pass
+
+
+def ask_streaming(port, model, messages, max_tokens):
+    body = json.dumps({
+        "model": model, "messages": messages,
+        "max_tokens": max_tokens, "stream": True,
+        "stream_options": {"include_usage": True},
+    }).encode("utf-8")
+    conn = http.client.HTTPConnection("127.0.0.1", port,
+                                      timeout=ASK_TIMEOUT)
+    try:
+        conn.request("POST", "/v1/chat/completions", body=body,
+                     headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            resp.read()
+            raise _StreamRefused("server answered HTTP %d" % resp.status)
+        content_parts, reasoning_parts = [], []
+        finish = usage = None
+
+        def lines():
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    return
+                yield raw.decode("utf-8", "replace")
+
+        for content, reasoning, fin, use in parse_sse(lines()):
+            if content:
+                content_parts.append(content)
+                emit({"event": "delta", "text": content})
+            if reasoning:
+                reasoning_parts.append(reasoning)
+            if fin:
+                finish = fin
+            if use:
+                usage = use
+        reply = "".join(content_parts)
+        if not reply and reasoning_parts:
+            reply = "".join(reasoning_parts)
+            emit({"event": "delta", "text": reply})
+        return reply, finish, usage
+    finally:
+        conn.close()
+
+
+def ask_whole(port, model, messages, max_tokens):
+    body = json.dumps({
+        "model": model, "messages": messages,
+        "max_tokens": max_tokens,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/v1/chat/completions" % port,
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace"))
+    choices = payload.get("choices") or []
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message") or {}
+    reply = (message.get("content") or message.get("reasoning_content")
+             or choice.get("text") or "")
+    return reply, choice.get("finish_reason"), payload.get("usage")
+
+
+# ----------------------------------------------------------------
+# Turn assembly + verbs.
+
+def build_messages(context_block, records, message, history_depth):
+    """One turn: the surface system prompt, the adapter's
+    context block (a system message), the thread's recent
+    exchanges as user/assistant pairs, then the new message."""
+    messages = [{"role": "system", "content": SYSTEM},
+                {"role": "system", "content": context_block}]
+    if history_depth > 0:
+        exchanges = []
+        for record in records:
+            body = record.get("body") or {}
+            if record.get("kind") == "conversation" \
+                    and body.get("reply"):
+                exchanges.append(body)
+        for body in exchanges[-history_depth:]:
+            messages.append({"role": "user",
+                             "content": body.get("prompt") or ""})
+            messages.append({"role": "assistant",
+                             "content": body.get("reply") or ""})
+    messages.append({"role": "user", "content": message})
+    return messages
+
+
+def verb_context(script):
+    result = build_context(script)
+    print(json.dumps({"surface": SURFACE, "block": result["block"],
+                      "parts": {
+                          "engine": result["parts"]["engine"],
+                          "scriptSource":
+                              result["parts"]["scriptSource"],
+                          "receipts": result["parts"]["receipts"]}},
+                     ensure_ascii=False))
+    return 0
+
+
+def verb_ask(message, script, arg_port):
+    settings = load_settings()
+    port = read_port(arg_port)
+    model = fetch_model(port)
+    if not model:
+        emit({"event": "error",
+              "message": "forma-chat: no model answering on port %d — "
+                         "the Tessera server is not running. Start "
+                         "it from the Tessera panel, then send again."
+                         % port})
+        return 0
+    emit({"event": "meta", "model": model, "surface": SURFACE})
+    context = build_context(script)
+    records = read_records()
+    messages = build_messages(context["block"], records, message,
+                              settings["chatHistoryDepth"])
+    try:
+        reply, finish, usage = ask_streaming(
+            port, model, messages, settings["chatMaxTokens"])
+    except _StreamRefused:
+        try:
+            reply, finish, usage = ask_whole(
+                port, model, messages, settings["chatMaxTokens"])
+            if reply:
+                emit({"event": "delta", "text": reply})
+        except (OSError, ValueError) as exc:
+            emit({"event": "error",
+                  "message": "forma-chat: the model did not answer "
+                             "(%s)." % exc})
+            return 0
+    except (OSError, http.client.HTTPException) as exc:
+        emit({"event": "error",
+              "message": "forma-chat: the model did not answer (%s)."
+                         % exc})
+        return 0
+    if not reply:
+        emit({"event": "error",
+              "message": "forma-chat: empty reply (finish_reason: %s) "
+                         "— if it says length, the generation budget "
+                         "was spent inside the model's reasoning; "
+                         "raise Chat max tokens in this panel's "
+                         "Settings or ask something narrower."
+                         % (finish or "unknown")})
+        return 0
+    proposals = extract_proposals(reply)
+    append_record("conversation", "chat · forma", {
+        "surface": SURFACE, "mode": "surface", "model": model,
+        "prompt": message, "reply": reply, "proposals": proposals,
+    })
+    emit({"event": "done", "reply": reply, "finish": finish,
+          "usage": usage, "proposals": proposals})
+    return 0
+
+
+def verb_thread():
+    print(json.dumps({"surface": SURFACE,
+                      "records": thread_items(read_records())},
+                     ensure_ascii=False))
+    return 0
+
+
+def _find_proposal(record_id, index):
+    for item in thread_items(read_records()):
+        if item.get("id") == record_id and item["kind"] == "conversation":
+            for prop in item["proposals"]:
+                if prop["index"] == index:
+                    return item, prop
+            return item, None
+    return None, None
+
+
+def verb_apply_script(record_id, index):
+    """The pipe-script tap: hand the payload back to the panel,
+    which owns the editor. This verb moves no text anywhere and
+    runs nothing — applying a script is not running it."""
+    _item, prop = _find_proposal(record_id, index)
+    if prop is None:
+        print(json.dumps({"ok": False,
+                          "reason": "no proposal %d on that record"
+                                    % index}))
+        return 0
+    if prop["kind"] != "pipe-script":
+        print(json.dumps({"ok": False,
+                          "reason": "that proposal is kind '%s', not "
+                                    "pipe-script" % prop["kind"]}))
+        return 0
+    if prop["applied"]:
+        print(json.dumps({"ok": False,
+                          "reason": "that script proposal was "
+                                    "already applied"}))
+        return 0
+    append_record("note", "script proposal applied", {
+        "surface": SURFACE,
+        "text": "applied to the editor (mode %s) — not run; eval "
+                "is a separate tap" % prop["mode"],
+        "appliedFor": record_id, "index": index,
+        "action": "apply-script",
+    })
+    print(json.dumps({"ok": True, "script": prop["script"],
+                      "mode": prop["mode"]}, ensure_ascii=False))
+    return 0
+
+
+def verb_run(record_id, index, script):
+    """The run tap: execute ONE forma-run through this plugin's
+    own verb and return the measured envelope into the thread
+    as a system note. Geometry proposals refuse by kind — the
+    Blender lane is not built into this plugin, and a design
+    card never becomes a fake execution."""
+    _item, prop = _find_proposal(record_id, index)
+    if prop is None:
+        print(json.dumps({"ok": False,
+                          "reason": "no proposal %d on that record"
+                                    % index}))
+        return 0
+    if prop["kind"] == "geometry":
+        print(json.dumps({
+            "ok": False, "design": True,
+            "reason": "geometry proposals are design-class: this "
+                      "one would invoke %s. That pipe is not "
+                      "built into this plugin, so there is "
+                      "nothing to run — the card is the "
+                      "deliverable until the lane exists."
+                      % prop["wouldInvoke"]}))
+        return 0
+    if prop["kind"] != "run":
+        print(json.dumps({"ok": False,
+                          "reason": "that proposal is kind '%s', not "
+                                    "run" % prop["kind"]}))
+        return 0
+    if prop["ran"]:
+        print(json.dumps({"ok": False,
+                          "reason": "that run already happened; its "
+                                    "receipt is in the thread"}))
+        return 0
+    if script is None:
+        script = latest_run_script()
+    if not script or not script.strip():
+        print(json.dumps({"ok": False,
+                          "reason": "no script to run — the editor "
+                                    "is empty and no run is "
+                                    "recorded"}))
+        return 0
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-run"), prop["subcommand"],
+             "--script", script],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        envelope = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"ok": False,
+                          "reason": "forma-run did not answer (%s)"
+                                    % exc}))
+        return 0
+    note = "ran forma %s (chat proposal tap)\n%s" % (
+        prop["subcommand"], "\n".join(verdict_lines(envelope)))
+    append_record("note", "run · forma %s · exit %s"
+                  % (prop["subcommand"], envelope.get("exit")), {
+                      "surface": SURFACE, "text": note,
+                      "ranFor": record_id, "index": index,
+                      "exit": envelope.get("exit"),
+                      "receipt": envelope.get("receipt"),
+                  })
+    print(json.dumps({"ok": bool(envelope.get("ok")),
+                      "envelope": envelope, "note": note},
+                     ensure_ascii=False))
+    return 0
+
+
+def _take_opt(args, name):
+    """Pop `--name VALUE` from args; return (value, rest)."""
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1], args[:i] + args[i + 2:]
+    return None, args
+
+
+def main(argv):
+    args = list(argv[1:])
+    if not args:
+        print("usage: forma-chat context [--script TEXT] | "
+              "ask [--script TEXT] [--port N] <message...> | thread | "
+              "apply-script <record-id> <index> | "
+              "run <record-id> <index> [--script TEXT]",
+              file=sys.stderr)
+        return 2
+    verb, rest = args[0], args[1:]
+    if verb == "context":
+        script, rest = _take_opt(rest, "--script")
+        if rest:
+            print("forma-chat: context takes no message",
+                  file=sys.stderr)
+            return 2
+        return verb_context(script)
+    if verb == "ask":
+        script, rest = _take_opt(rest, "--script")
+        port_text, rest = _take_opt(rest, "--port")
+        port = None
+        if port_text is not None:
+            try:
+                port = int(port_text)
+            except ValueError:
+                print("forma-chat: --port needs a number",
+                      file=sys.stderr)
+                return 2
+        message = " ".join(rest).strip()
+        if not message:
+            emit({"event": "error",
+                  "message": "forma-chat: empty message"})
+            return 0
+        return verb_ask(message, script, port)
+    if verb == "thread":
+        return verb_thread()
+    if verb in ("apply-script", "run"):
+        script, rest = _take_opt(rest, "--script")
+        if len(rest) != 2:
+            print("usage: forma-chat %s <record-id> <index>" % verb,
+                  file=sys.stderr)
+            return 2
+        try:
+            index = int(rest[1])
+        except ValueError:
+            print("forma-chat: index must be a number", file=sys.stderr)
+            return 2
+        if verb == "apply-script":
+            return verb_apply_script(rest[0], index)
+        return verb_run(rest[0], index, script)
+    print("forma-chat: unknown verb '%s'" % verb, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

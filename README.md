@@ -1,0 +1,97 @@
+# Forma — an Omarchy plugin
+
+The Omarchy panel for forma, the pure-Rust headless 3D modeling engine: install it pinned, run it, and chat with the local model about the geometry, all from one panel.
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
+```
+
+- **Plugin:** `somacomarchy.forma`
+- **Version:** 0.2.0
+- **Status:** built
+
+QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
+
+---
+
+<!-- SOM-DOC-11015-v1.0.0 -->
+<!-- Ghost Catalog: SOM-DOC-11015 | Forma panel somacomarchy.forma | SoMaCoSF -->
+
+# Forma — somacomarchy.forma
+
+The Omarchy panel for [forma](https://github.com/wrong-nebula/forma)
+(wrong-nebula, MIT): a pure-Rust headless 3D polyhedral modeling
+engine built for AI agents — a declarative pipe language
+(`box | bevel | shell | cut`), strict manifold booleans, and a
+built-in studio renderer, in a ~1.2 MB binary instead of a
+headless-Blender stack.
+
+## What the panel does
+
+- **Installs forma, pinned.** One button clones the repo at the
+  pinned commit (`ead121e`, v0.4.0) into the plugin's state dir
+  and builds it with cargo. Nothing lands system-wide. Refresh
+  re-pins and rebuilds; if the installed pin ever drifts, the
+  panel says so and offers the refresh.
+- **Runs scripts.** Forma's core is a one-shot CLI, so the
+  panel is a launcher: paste a Forma-Pipe script, run Eval
+  (.glb + JSON spatial diff), Render (.png) or Draw (.svg).
+  The script and its artifacts are kept together in the state
+  dir's `runs/` folder, and every run reports a typed result —
+  a failure shows its exit code and stderr, never silence.
+- **Owns the forma-server lifecycle.** forma ships an opt-in
+  HTTP worker (`GET /health`, `GET /spec`, `POST /v1/eval`,
+  `POST /v1/process`). Start/Stop live here; it binds loopback
+  only. The CLI and the `forma-mcp` stdio server (installed
+  alongside, for agent clients) do not need it.
+- **Reports GPU/CUDA honestly — as status.** Forma is a
+  zero-GPU engine: its studio renderer is CPU by design, so
+  forma needs no CUDA and this plugin installs none. The panel
+  shows the GPU/driver, whether a CUDA toolkit is on PATH, and
+  whether the Tessera lane is present, because CUDA on an
+  Omarchy box is installed and owned by `somacomarchy.tessera`.
+  If a future forma ever needs CUDA, that lane is the route.
+- **Chats, surface-aware (SOM-DOC-11018).** The panel carries
+  the fleet's native chat call on the forma surface: a
+  thread-aware chat with the local Tessera model where every
+  ask is assembled from this panel's own state — the current
+  script and the latest run receipts — and the model's typed
+  proposals (a script for the editor, a forma run, a geometry
+  design card toward the headless Blender lane) execute only
+  on your tap, through this plugin's own verbs. Geometry
+  proposals never execute here; the card states what the
+  Blender lane would invoke.
+
+## Settings are panel controls
+
+Server port (default 8791, clear of the Tessera server's 8080),
+server workers, strict-by-default for runs, render size,
+autostart-server, expanded window — all changed in the panel
+and persisted by the panel itself (`bin/forma-state`). No file
+editing, ever.
+
+## Layout
+
+State lives in `~/.local/state/omarchy/forma/`: the pinned
+checkout (`src/`), the built binaries (`bin/`), the install
+receipt (`install.json`), panel settings (`ui-state.json`),
+the server pidfile/log, and run records (`runs/`).
+
+## Verbs (bin/)
+
+| Verb | Does |
+|---|---|
+| `forma-install` | clone at pin + cargo build + receipt (JSON result) |
+| `forma-probe` | one JSON status object for the panel |
+| `forma-server-ctl` | `start` / `stop` / `status` / `autostart` for forma-server |
+| `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope |
+| `forma-state` | the panel's settings store (`get` / `set`) |
+
+## Tests
+
+`python3 -m unittest discover -s tests -v` — 24 tests over the
+five verbs, using a fake toolchain (fake git/cargo/forma) in
+place of the real Rust build. QML device rendering is
+UNVERIFIED; see BUILD.md for the full grading.

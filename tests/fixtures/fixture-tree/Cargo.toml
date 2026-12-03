@@ -1,0 +1,3 @@
+# Fixture tree for the fake forma checkout (test suite only).
+[workspace]
+members = ["crates/*"]

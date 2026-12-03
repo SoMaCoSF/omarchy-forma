@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# somacomarchy.forma run verb: run ONE forma CLI invocation
+# (eval / render / draw) against the plugin's installed forma
+# binary and print ONE typed JSON envelope.
+#
+# forma's core is a one-shot CLI, so a run is a verb, not a
+# service: the script goes in (stdin, or --script-file), the
+# artifact comes out under the state dir's runs/ folder (which
+# is also the run record — the script is kept beside its
+# outputs), and the envelope says exactly what happened:
+#   {"ok": true, "subcommand": "eval", "exit": 0, "ms": 17,
+#    "script": ".../runs/20261202-....forma",
+#    "stdout": "...", "stderr": "",
+#    "outputs": [{"kind": "glb", "path": "...", "bytes": 1234}]}
+#   {"ok": false, "error": "..."}   (not installed, bad usage)
+# A forma failure is ok:false with exit/stdout/stderr carried —
+# never a silent empty result.
+#
+# Every completed run also persists its envelope as a receipt
+# (runs/<stamp>.receipt.json, SOM-DOC-11018): runs/ is the run
+# record, and the chat surface's context adapter reads the
+# latest receipts from there — the measured verdict of a run
+# (watertight / genus / volume / bbox, as forma's --json output
+# carries them) is a receipt, not a recollection.
+#
+# Strict mode and render size come from the panel's own
+# settings (bin/forma-state); --strict / --no-strict on this
+# command line wins for the one run.
+#
+# Usage:
+#   forma-run eval|render|draw [--script-file PATH | --script TEXT]
+#                              [--strict | --no-strict]
+# Script defaults to stdin. --script TEXT is the panel's path
+# (one argv element, newlines intact). Exit 0 whenever an
+# envelope is printed; 2 on usage error (no envelope).
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TIMEOUT_SEC = 120
+TAIL = 4000
+
+
+def state_dir():
+    return os.environ.get(
+        "FORMA_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "forma"))
+
+
+def load_settings():
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-state"), "get"],
+            capture_output=True, text=True, timeout=10)
+        return json.loads(out.stdout) or {}
+    except Exception:
+        return {}
+
+
+def forma_bin():
+    return os.path.join(state_dir(), "bin", "forma")
+
+
+def installed():
+    return os.path.isfile(forma_bin()) and os.access(forma_bin(), os.X_OK)
+
+
+def write_receipt(runs_dir, stamp, envelope):
+    """Persist the run envelope beside the script + artifacts.
+    Best-effort: a receipt that cannot be written never fails
+    the run it describes."""
+    path = os.path.join(runs_dir, f"{stamp}.receipt.json")
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(envelope, fh, ensure_ascii=False)
+        return path
+    except OSError:
+        return None
+
+
+def run(subcommand, script_text, strict=None, script_file=None):
+    """Execute one forma run; return the envelope dict."""
+    if subcommand not in ("eval", "render", "draw"):
+        return {"ok": False,
+                "error": f"unknown subcommand '{subcommand}' "
+                         "(eval | render | draw)"}
+    if not installed():
+        return {"ok": False,
+                "error": "forma is not installed — run Install in "
+                         "this panel first (bin/forma-install)"}
+    settings = load_settings()
+    if strict is None:
+        strict = bool(settings.get("strictDefault", True))
+    render_size = int(settings.get("renderSize", 512))
+
+    runs = os.path.join(state_dir(), "runs")
+    os.makedirs(runs, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
+    if script_file:
+        script_path = script_file
+    else:
+        script_path = os.path.join(runs, f"{stamp}-{subcommand}.forma")
+        with open(script_path, "w", encoding="utf-8") as fh:
+            fh.write(script_text or "")
+
+    strict_flag = "--strict" if strict else "--no-strict"
+    if subcommand == "eval":
+        out_path = os.path.join(runs, f"{stamp}.glb")
+        argv = [forma_bin(), "eval", strict_flag, "--json",
+                "--out", out_path, script_path]
+        kinds = [("glb", out_path)]
+    elif subcommand == "render":
+        out_path = os.path.join(runs, f"{stamp}.png")
+        argv = [forma_bin(), "render", strict_flag,
+                "--size", str(render_size),
+                "--out", out_path, script_path]
+        kinds = [("png", out_path)]
+    else:  # draw
+        out_path = os.path.join(runs, f"{stamp}.svg")
+        argv = [forma_bin(), "draw", strict_flag,
+                "--out", out_path, script_path]
+        kinds = [("svg", out_path)]
+
+    started = time.time()
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=TIMEOUT_SEC)
+        exit_code = proc.returncode
+        stdout, stderr = proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        envelope = {"ok": False, "subcommand": subcommand,
+                    "error": f"forma {subcommand} exceeded {TIMEOUT_SEC}s "
+                             "and was stopped",
+                    "script": script_path}
+        receipt = write_receipt(runs, stamp, envelope)
+        if receipt:
+            envelope["receipt"] = receipt
+        return envelope
+    ms = int((time.time() - started) * 1000)
+
+    outputs = []
+    for kind, path in kinds:
+        if os.path.isfile(path):
+            outputs.append({"kind": kind, "path": path,
+                            "bytes": os.path.getsize(path)})
+    ok = exit_code == 0 and len(outputs) == len(kinds)
+    envelope = {
+        "ok": ok,
+        "subcommand": subcommand,
+        "exit": exit_code,
+        "ms": ms,
+        "script": script_path,
+        "stdout": stdout[-TAIL:],
+        "stderr": stderr[-TAIL:],
+        "outputs": outputs,
+    }
+    if exit_code != 0:
+        envelope["error"] = (f"forma {subcommand} exited {exit_code}"
+                             + (f": {stderr.strip().splitlines()[-1]}"
+                                if stderr.strip() else ""))
+    elif not outputs:
+        envelope["error"] = (f"forma {subcommand} exited 0 but "
+                             "produced no output file")
+    receipt = write_receipt(runs, stamp, envelope)
+    if receipt:
+        envelope["receipt"] = receipt
+    return envelope
+
+
+def main(argv):
+    args = list(argv)
+    if not args:
+        print("usage: forma-run eval|render|draw "
+              "[--script-file PATH] [--strict | --no-strict]",
+              file=sys.stderr)
+        return 2
+    subcommand = args.pop(0)
+    strict = None
+    script_file = None
+    script_text = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--strict":
+            strict = True
+        elif args[i] == "--no-strict":
+            strict = False
+        elif args[i] == "--script-file" and i + 1 < len(args):
+            script_file = args[i + 1]
+            i += 1
+        elif args[i] == "--script" and i + 1 < len(args):
+            script_text = args[i + 1]
+            i += 1
+        else:
+            print(f"forma-run: unknown argument '{args[i]}'",
+                  file=sys.stderr)
+            return 2
+        i += 1
+    if not script_file and script_text is None:
+        script_text = sys.stdin.read()
+    envelope = run(subcommand, script_text, strict=strict,
+                   script_file=script_file)
+    print(json.dumps(envelope))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

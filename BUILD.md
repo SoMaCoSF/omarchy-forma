@@ -1,0 +1,300 @@
+<!-- SOM-DOC-11015-v1.0.0 -->
+<!-- Ghost Catalog: SOM-DOC-11015 | Forma panel somacomarchy.forma, build record | SoMaCoSF -->
+
+# Forma panel — build record
+
+Founder directive, 2026-12-02: "let make an omarchy plugin
+that runs this" (forma, github.com/wrong-nebula/forma — the
+rederive / hall-building candidate the parallel eval crew
+grades as SOM-DOC-11014), with the same day's steering: CUDA
+reaches Omarchy via the tessomaco (Tessera) plugin lane, so
+this plugin rides that stack and installs no CUDA of its own;
+and the panel-editing law — every setting a user might change
+is a panel control, persisted by the panel itself. Stamp
+SOM-DOC-11015 pre-assigned by Prime and recorded in
+~/workspace/STAMP-LEDGER.md before dispatch.
+
+## Forma's run shape, as found (Tier-1 source read)
+
+Read from a fresh clone at the pin below (README.md,
+Cargo.toml, crates/forma-cli/src/main.rs,
+crates/forma-server/src/main.rs) — the plugin wraps exactly
+this, nothing imagined:
+
+- **`forma` CLI** (crate forma-cli, binary `forma`): a
+  one-shot command line — `version`, `spec`, and
+  `eval | render | draw [--strict | --no-strict] [--json]
+  [--size N] [--out PATH] [SCRIPT]`. Strict defaults to true
+  in the binary. There is no daemon in the core.
+- **`forma-mcp`** (crate forma-mcp): a stdio MCP server (4
+  tools: eval / inspect / tx / export). Spawn-on-demand by an
+  agent client; nothing to lifecycle-manage.
+- **`forma-server`** (crate forma-server, NOT in the
+  workspace default-members — opt-in): an HTTP/1.1 worker,
+  `--bind` (default `127.0.0.1:8080`, env FORMA_BIND) and
+  `--workers` (env FORMA_WORKERS). Endpoints: `GET /health`
+  → `{"status":"ok","version":"0.4.0","workers":N}`,
+  `GET /spec`, `POST /v1/eval`, `POST /v1/process`. This is
+  the stack's only long-running process.
+- **Zero-GPU by design.** The README's renderer claim is
+  "built-in zero-GPU studio renderer"; no crate in the
+  workspace touches CUDA. Forma is CPU-fine, full stop.
+- **License / pin.** MIT, © 2026 wrong-nebula. Workspace
+  version 0.4.0. Pin: `ead121e73d28bb0b7fd02a2b6e63fa5e7c076fb8`.
+
+## Shape decision
+
+`service` + `panel`, keepLoaded, following the estate pattern
+(tessera-panel / conversation-panel / imbuuid-mem):
+
+- The **service** owns the probe and runs the server
+  autostart decision once on shell load (the decision itself
+  lives in `bin/forma-server-ctl autostart` + the panel
+  setting, not in QML).
+- The **panel** owns install/refresh, the forma-server
+  lifecycle, script runs, and all settings.
+- **Honest-equivalent note:** forma's core does not fit a
+  service shape — it is a one-shot CLI. So runs are a *verb*
+  (`bin/forma-run`) whose typed JSON envelope the panel
+  renders, and lifecycle management applies only to the
+  opt-in forma-server. Claiming a "forma service" for the
+  CLI would be inventing a daemon upstream does not have.
+
+```mermaid
+flowchart LR
+  OP["Operator"] --> PANEL["Panel.qml<br/>status + install + server + run + settings"]
+  SVC["Service.qml<br/>probe warm + autostart verb"] --> PROBE
+  PANEL --> PROBE["bin/forma-probe<br/>one JSON status"]
+  PANEL -->|"Process"| INST["bin/forma-install<br/>clone at pin + cargo build"]
+  PANEL -->|"Process"| CTL["bin/forma-server-ctl<br/>start / stop / status / autostart"]
+  PANEL -->|"Process"| RUN["bin/forma-run<br/>eval / render / draw envelope"]
+  PANEL -->|"Process"| STATE["bin/forma-state<br/>ui-state.json (panel-written)"]
+  INST --> SRC["state/src<br/>pinned checkout"]
+  INST --> BIN["state/bin<br/>forma · forma-mcp · forma-server"]
+  INST --> RCPT["state/install.json"]
+  CTL --> SRV["forma-server<br/>127.0.0.1:port (loopback only)"]
+  RUN --> BIN
+  RUN --> RUNS["state/runs/<br/>script + artifacts"]
+  PROBE --> RCPT
+  PROBE --> CTL
+  PROBE --> GPU["nvidia-smi / nvcc / Tessera lane<br/>STATUS READ ONLY"]
+  TESS["somacomarchy.tessera<br/>owns CUDA on the box"] -.->|"status only;<br/>this plugin installs no CUDA"| GPU
+```
+
+## CUDA behavior (founder steering, implemented)
+
+- The plugin **never installs** a CUDA toolkit, driver, or
+  runtime. There is no code path that tries.
+- `bin/forma-probe` detects, as status only: `nvidia-smi`
+  presence + GPU name/driver, `nvcc` presence, and the
+  Tessera lane's presence (tesserax binary at
+  `~/.local/bin/tesserax`, the `somacomarchy.tessera` plugin
+  dir, its state dir). The panel renders all of it in a
+  "GPU / CUDA (status only)" block.
+- The probe carries `formaGpuNeed: "none"`, and the panel
+  states the finding plainly: forma's binaries are CPU; if a
+  future forma ever needs CUDA and none is present, the panel
+  names the Tessera lane as the source. (On the founder's box
+  the lane is real: tesserax 0.4.20 was built
+  features=cuda,rocm.)
+
+## Settings (panel law — all panel controls)
+
+| Setting | Range / default | Consumed by |
+|---|---|---|
+| serverPort | 1024..65535, 8791 | forma-server-ctl start (loopback bind; 8791 chosen clear of the Tessera server's 8080) |
+| serverWorkers | 1..32, 4 | forma-server-ctl start |
+| strictDefault | bool, true | forma-run (--strict / --no-strict) |
+| renderSize | 128..4096, 512 | forma-run render (--size) |
+| autoStartServer | bool, false | forma-server-ctl autostart (service) |
+| expanded | bool, false | the panel window itself |
+
+Persisted by `bin/forma-state` in
+`~/.local/state/omarchy/forma/ui-state.json`, with the
+estate's corrupt-file discipline (an unparseable file is
+preserved aside, never wiped). Port/workers apply at the
+next server start; strict/render size at the next run.
+
+## Tests
+
+`python3 -m unittest discover -s tests` — **24 tests, all
+green on final bytes.** Coverage: settings defaults /
+round-trip / clamping / bad-value refusal / corrupt-file
+preservation; installer success + receipt + idempotent
+refresh + wrong-remote refusal + missing-cargo honesty
+(against a fake git/cargo toolchain materializing fake
+forma binaries); probe fresh / installed / stale-pin states;
+server start→health→already→stop and autostart honoring the
+setting; run envelopes for eval/render/draw, strict flowing
+from the setting into argv, a forma failure surfacing as a
+typed error (exit + stderr), and the not-installed route;
+manifest shape and exec bits.
+
+**Grades, honestly:**
+
+- **QML device rendering: UNVERIFIED.** No QML runtime on
+  this VM; Panel/Probe/Service are pattern-built on the
+  sibling plugins (conversation-panel), whose shell contract
+  is device-proven. First device run is the acceptance test.
+- **Real cargo build: UNVERIFIED on this VM** (no cargo
+  here). The installer's build commands and the binaries it
+  expects are source-verified against forma's Cargo.toml /
+  README at the pin; the installer logic itself is exercised
+  end-to-end against the fake toolchain. The first real
+  install runs on the founder's box, from the panel.
+- **Forma behavior claims** (endpoints, flags, /health
+  shape, zero-GPU) are Tier-1: read at the pinned source,
+  not exercised against a real build in this round.
+
+## Package
+
+`dist/forma-panel.zip` — top folder `somacomarchy.forma/`,
+manifest + QML + bin (exec bits preserved) + tests +
+README/BUILD/LICENSE. Local package only: nothing pushed,
+nothing installed on the founder's box; install is his call
+(`omarchy plugin add` from a repo or the zip, as with the
+sibling panels).
+
+## Honest remainders
+
+- The panel's Install button surfaces the install result
+  JSON; cargo's live progress goes to the installer's stderr,
+  which the panel does not stream — a multi-minute first
+  build shows "Installing…" and then the verdict. Honest,
+  but quiet; streaming build progress is a v0.2 nicety.
+- forma-server is started with nohup + pidfile, not a
+  systemd user unit — matching the estate's other plugin
+  servers. A shell restart leaves the pidfile stale;
+  `forma-server-ctl status` reads through it (dead pid =
+  not running) and Start replaces it.
+- The MCP server is installed and named in the panel's
+  status, but wiring it into any specific agent client is
+  that client's config, deliberately not this panel's job.
+
+---
+
+# Chat on the forma surface — SOM-DOC-11018 (v0.2.0)
+
+Founder architecture directive, 2026-12-02 16:03 PT: the
+reverse direction of the RYD chat — any plugin can make a
+native chat call, contextually aware of its surface; the
+forma plugin's chat knows the forma surface (current pipe
+script, eval receipts) and knows when to propose creating
+geometry (the headless Blender lane). The fleet contract is
+`~/workspace/omarchy-plugin/CHAT-CONTRACT.md` (SOM-DOC-11018);
+this section is the forma instance's build record. Forma is
+**instance #2** (conversation = #0, RYD = #1). The forma tree
+is not a git repository — nothing was committed; this round
+lands as the rebuilt local package, like the rounds before it.
+
+## Surface registration (forma)
+
+```json
+{
+  "surface": "forma",
+  "displayName": "Forma",
+  "adapter": "bin/forma-chat context",
+  "modes": ["surface"],
+  "threadKey": "forma",
+  "proposalKinds": ["pipe-script", "run", "geometry"]
+}
+```
+
+## What was built
+
+- **`bin/forma-chat`** — the chat verb, structured so the
+  context adapter is a separable section (`build_context()`):
+  - **Adapter emissions (closed list):** the installed
+    engine's version + pin standing (install.json + `forma
+    version`); the panel's current script (the panel passes
+    its editor content per ask; fallback = the newest run's
+    script in `runs/`); the latest 3 run receipts from
+    `runs/*.receipt.json`, each reduced to verdict lines
+    (subcommand, ok/exit, ms, outputs, measured lines —
+    watertight / non-manifold / genus / volume / bbox / verts
+    / faces — extracted from the eval stdout's JSON by a
+    tolerant known-key walk, verbatim-line fallback). Nothing
+    else: no settings file, no other plugin's state, no
+    memory store. The suite plants sentinels in state the
+    adapter must not emit and asserts their absence.
+  - **Ask path:** the fleet serving contract (port file →
+    model from GET /v1/models → streamed POST with one whole
+    retry); messages = surface system prompt + adapter block
+    + last N thread exchanges + the new message. Server down
+    = one error event naming the Tessera panel.
+  - **Proposals:** fenced `forma-proposal` JSON blocks,
+    extracted + validated, capped at 4 per reply; invalid
+    blocks stay prose. Kinds: `pipe-script` (risk `edit`;
+    payload script + mode replace/append), `run` (risk `act`;
+    subcommand eval/render/draw, runVerb bin/forma-run),
+    `geometry` (risk `design`; label + detail + a stated
+    wouldInvoke: the headless Blender assembly lane,
+    `blender --background --python` fed by the derived GLB +
+    manifest, per SOM-DOC-10905).
+  - **Tap verbs:** `apply-script <id> <index>` returns the
+    payload to the panel (which owns the editor) and records
+    the tap as a note — it runs nothing, and applying never
+    runs the script. `run <id> <index>` executes ONE
+    bin/forma-run on the panel's current script and appends
+    the measured verdict as a system note; an already-ran
+    proposal refuses. `run` on a geometry proposal refuses by
+    kind with the design reason — there is no code path from
+    a geometry card to an execution.
+  - **Thread:** `chat-thread.jsonl` in the forma state dir,
+    mode 0600, records in the imbuuid-mem envelope (kind
+    `conversation` / `note`, `body.surface: "forma"`),
+    per-line tolerant — importable into imbuuid-mem through
+    its existing mem-import (contract §4).
+- **`bin/forma-run`** now persists every completed run's
+  envelope as `runs/<stamp>.receipt.json` (and returns its
+  path as envelope `receipt`): runs/ was already the run
+  record; the receipt is what makes the measured verdict
+  readable by the adapter later instead of only visible in
+  the panel at run time.
+- **`bin/forma-state`** gains the chat settings (panel law):
+  `chatMaxTokens` (256..32768, default 8192) and
+  `chatHistoryDepth` (0..50, default 8), consumed by
+  forma-chat, controlled from the panel's Settings group.
+- **Panel.qml** gains the Chat group: thread ListView
+  (exchanges, proposal cards labeled by risk class — design
+  cards visually distinct, with the wouldInvoke statement and
+  NO run button — and system notes), composer with the
+  conversation panel's streaming live slot + elapsed counter,
+  error-in-slot honesty, and Apply / Run buttons per card
+  ("your tap is the act"). Probe.qml surfaces the two chat
+  settings. Manifest version 0.2.0.
+
+## Tests
+
+`python3 -m unittest discover -s tests` — **38 tests, all
+green on final bytes** (24 from the 11015 round + 14 new in
+`tests/test_forma_chat.py`). New coverage: chat settings
+defaults/round-trip/clamps; forma-run writing its receipt;
+the adapter's closed emissions (script + receipt verdicts +
+pin present; install-receipt and settings sentinels absent);
+latest-run script fallback; fresh-state honesty; an
+end-to-end ask against a fake tesserax (context block +
+history in the request body; proposals extracted per kind
+with risk classes; the invalid fourth block staying prose;
+thread persisted in the envelope with surface "forma");
+apply-script tap-gating (the fake forma's argv log proves
+nothing ran) + kind refusal + already-applied refusal; the
+run tap executing through forma-run with the receipt landing
+in the thread + already-ran refusal; geometry non-execution
+(argv log untouched, no run note); server-down honesty (no
+port file and dead port); thread per-line tolerance.
+
+## Grades, honestly
+
+- **QML device rendering: UNVERIFIED** (no QML runtime on
+  this VM; brace/paren/bracket balance verified, patterns
+  cloned from the device-proven conversation panel). First
+  device run is the acceptance test.
+- Adapter / extraction / tap discipline: PROVEN against the
+  fakes, at the same grade as the rest of this plugin.
+- The real forma binary still has not run on this VM (no
+  cargo): the receipt extractor's key list is Tier-1 from
+  the SOM-DOC-11014 harvest (WT / NM / genus / volume /
+  bbox), and its tolerance (known-key walk + verbatim
+  fallback) is the designed answer to that gap.
+- Nothing pushed, nothing installed on the founder's box.

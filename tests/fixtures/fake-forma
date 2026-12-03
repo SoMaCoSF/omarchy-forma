@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+# Fake `forma` CLI for the forma-panel test suite. Mirrors the
+# real CLI's surface as read from crates/forma-cli/src/main.rs:
+#   forma version -> "forma 0.4.0"
+#   forma eval|render|draw [--strict|--no-strict] [--json]
+#       [--size N] --out PATH SCRIPT
+# Records argv (one line per call) to $FORMA_FAKE_ARGV_LOG.
+# FORMA_FAKE_FAIL=1 makes eval/render/draw exit 3 with stderr.
+import os
+import sys
+
+
+def main(argv):
+    log = os.environ.get("FORMA_FAKE_ARGV_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(" ".join(argv) + "\n")
+    if not argv:
+        return 2
+    cmd = argv[0]
+    if cmd in ("version", "--version", "-V"):
+        print("forma 0.4.0")
+        return 0
+    if cmd in ("eval", "render", "draw"):
+        if os.environ.get("FORMA_FAKE_FAIL") == "1":
+            print("ERR: fake forma failure", file=sys.stderr)
+            return 3
+        out = None
+        i = 1
+        while i < len(argv):
+            if argv[i] in ("--out", "-o") and i + 1 < len(argv):
+                out = argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        if out:
+            with open(out, "wb") as fh:
+                fh.write(b"FAKE-" + cmd.upper().encode() + b"\n")
+        if cmd == "eval":
+            print('{"verts": 8, "faces": 6, "watertight": true}')
+        return 0
+    print(f"ERR: unknown subcommand '{cmd}'", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

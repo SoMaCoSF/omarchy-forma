@@ -1,0 +1,1259 @@
+// Ghost Catalog: SOM-DOC-11015 | somacomarchy.forma | SoMaCoSF
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+
+// somacomarchy.forma panel: install, run, and serve forma
+// (wrong-nebula/forma) — a pure-Rust headless 3D modeling
+// engine built for agents.
+//
+// The shell contract mirrors the estate's other panels: a
+// panel entry point is an Item exposing open(payloadJson) and
+// close(), owning its own FloatingWindow, reporting a
+// user-initiated close back through the injected `shell`
+// facade.
+//
+// Forma's shape drives this panel's shape (BUILD.md has the
+// full read): forma's core is a ONE-SHOT CLI (eval / render /
+// draw), so runs are a verb here — script in, typed envelope
+// out, artifacts kept in the state dir's runs/ folder. The
+// only long-running process is the opt-in forma-server HTTP
+// worker, and this panel is its lifecycle owner (Start/Stop,
+// loopback only).
+//
+// GPU honesty: forma is a zero-GPU engine — its studio
+// renderer is CPU by design — so this panel installs no CUDA
+// and forma needs none. The GPU/CUDA block below is a status
+// read: what GPU and driver are present, whether a CUDA
+// toolkit is on PATH, and whether the Tessera lane (which
+// owns CUDA on an Omarchy box) is present. If a future forma
+// ever needs CUDA, the route is the Tessera lane, and this
+// panel will say so; it will never install a toolkit itself.
+//
+// Settings are panel controls (founder law): server port,
+// workers, strict default, render size, autostart, expanded —
+// persisted by bin/forma-state, written by this panel. No
+// file editing, ever.
+//
+// Chat (SOM-DOC-11018): this panel also carries the native
+// chat call on the forma surface — the Chat group below talks
+// to the local model through bin/forma-chat, which assembles
+// each turn from this surface's state (current script, latest
+// run receipts) and renders the model's typed proposals as
+// tap-to-execute cards. Geometry proposals are design cards
+// for the headless Blender lane and never execute here.
+Item {
+  id: root
+
+  property var settings: ({})
+
+  // Host-injected by the panel Loader (shell.pluginShellFor
+  // facade): summon/hide/toggle scoped to this plugin.
+  property var shell: null
+  property bool closingFromHost: false
+
+  readonly property bool opened: window.visible
+  property string notice: ""
+  property string noticeIsError: false
+  property string runSummary: ""
+
+  readonly property string pluginDir: {
+    var url = String(Qt.resolvedUrl("."))
+    return url.replace(/^file:\/\//, "")
+  }
+  readonly property string installPath: pluginDir + "bin/forma-install"
+  readonly property string ctlPath: pluginDir + "bin/forma-server-ctl"
+  readonly property string runPath: pluginDir + "bin/forma-run"
+  readonly property string statePath: pluginDir + "bin/forma-state"
+  readonly property string chatPath: pluginDir + "bin/forma-chat"
+
+  // Chat surface state (SOM-DOC-11018, the native chat call on
+  // this surface): the thread as bin/forma-chat reports it, and
+  // the in-flight ask's live slot — the conversation panel's
+  // pattern, so a slow generation is seen, never silent.
+  property var chatThread: []
+  property var pendingChat: null
+  property string liveChatReply: ""
+  property int chatElapsed: 0
+  property int chatMaxTokens: 8192
+  property int chatHistoryDepth: 8
+
+  // The thread flattened to rows for the ListView: one row
+  // per exchange, one per proposal (so a proposal card is a
+  // delegate of its own, with its record id on the row), one
+  // per system note.
+  readonly property var chatModel: {
+    var rows = []
+    for (var i = 0; i < root.chatThread.length; i++) {
+      var rec = root.chatThread[i]
+      if (rec.kind === "note") {
+        rows.push({ rowKind: "note", text: rec.text || "",
+                    ts: rec.ts || "" })
+        continue
+      }
+      rows.push({ rowKind: "exchange", prompt: rec.prompt || "",
+                  reply: rec.reply || "", ts: rec.ts || "",
+                  model: rec.model || "", pending: false,
+                  failed: false })
+      var props = rec.proposals || []
+      for (var j = 0; j < props.length; j++)
+        rows.push({ rowKind: "proposal", recordId: rec.id,
+                    prop: props[j] })
+    }
+    if (pendingChat) rows.push({ rowKind: "exchange",
+      prompt: pendingChat.prompt, reply: liveChatReply, ts: "",
+      model: "", pending: true,
+      failed: pendingChat.failed === true })
+    return rows
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.pendingChat !== null
+    onTriggered: root.chatElapsed = root.chatElapsed + 1
+  }
+
+  // Working copies of the panel settings, loaded once from the
+  // probe (which reads bin/forma-state) and persisted on every
+  // change. The bin scripts read the persisted file themselves,
+  // so what the controls show is what the verbs use.
+  property bool settingsLoaded: false
+  property int serverPort: 8791
+  property int serverWorkers: 4
+  property bool strictDefault: true
+  property int renderSize: 512
+  property bool autoStartServer: false
+  property bool expanded: false
+
+  function open(payloadJson) {
+    window.visible = true
+    probe.refresh()
+    loadThread()
+  }
+
+  // ---- chat (SOM-DOC-11018) --------------------------------
+  // The chat talks to the local Tessera model through
+  // bin/forma-chat, which assembles each turn from THIS
+  // surface's state (current script + latest run receipts).
+  // Proposals in a reply are offers: applying a script and
+  // running a run are separate taps below, executed by this
+  // plugin's own verbs; geometry proposals are design cards
+  // and have no run path at all.
+
+  function loadThread() {
+    if (chatThreadProcess.running) return
+    chatThreadProcess.command = [chatPath, "thread"]
+    chatThreadProcess.running = true
+  }
+
+  function chatAsk() {
+    var prompt = chatField.text.trim()
+    if (prompt === "" || chatAskProcess.running) return
+    root.pendingChat = { prompt: prompt, failed: false }
+    root.liveChatReply = ""
+    root.chatElapsed = 0
+    chatField.text = ""
+    chatAskProcess.command = [chatPath, "ask", "--script",
+      scriptField.text, prompt]
+    chatAskProcess.running = true
+  }
+
+  function onChatEvent(line) {
+    var ev = root.parseJson(line)
+    if (!ev || !ev.event) return
+    if (ev.event === "delta") {
+      root.liveChatReply = root.liveChatReply + String(ev.text || "")
+    } else if (ev.event === "done") {
+      root.liveChatReply = String(ev.reply || root.liveChatReply)
+      root.pendingChat = null
+      loadThread()
+      probe.refresh()
+    } else if (ev.event === "error") {
+      root.liveChatReply = String(ev.message || "the ask failed")
+      if (root.pendingChat) root.pendingChat.failed = true
+    }
+  }
+
+  function applyProposal(recordId, prop) {
+    if (chatActionProcess.running) return
+    chatActionProcess.command = [chatPath, "apply-script",
+      String(recordId), String(prop.index)]
+    chatActionProcess.running = true
+  }
+
+  function runProposal(recordId, prop) {
+    if (chatActionProcess.running) return
+    chatActionProcess.command = [chatPath, "run",
+      String(recordId), String(prop.index), "--script",
+      scriptField.text]
+    chatActionProcess.running = true
+  }
+
+  // Host-initiated close (`shell hide`): flip visibility
+  // without notifying the host back; it already knows.
+  function close() {
+    closingFromHost = true
+    window.visible = false
+    closingFromHost = false
+  }
+
+  // User-initiated close (window chrome / Esc): tell the shell
+  // so its open-state map stays consistent.
+  function requestClose() {
+    if (shell && typeof shell.hide === "function")
+      shell.hide("somacomarchy.forma")
+    else window.visible = false
+  }
+
+  function applySettings() {
+    if (settingsLoaded || !probe.settings) return
+    settingsLoaded = true
+    serverPort = probe.cfgServerPort
+    serverWorkers = probe.cfgServerWorkers
+    strictDefault = probe.cfgStrict
+    renderSize = probe.cfgRenderSize
+    autoStartServer = probe.cfgAutoStart
+    expanded = probe.expanded
+    chatMaxTokens = probe.cfgChatMaxTokens
+    chatHistoryDepth = probe.cfgChatHistoryDepth
+  }
+
+  function saveSetting(key, value) {
+    stateProcess.command = [statePath, "set", key, String(value)]
+    stateProcess.running = true
+  }
+
+  function showResult(text, isError) {
+    root.notice = text
+    root.noticeIsError = isError
+  }
+
+  function parseJson(text) {
+    try {
+      return JSON.parse(String(text || ""))
+    } catch (e) {
+      return null
+    }
+  }
+
+  function install() {
+    if (installProcess.running) return
+    showResult("installing forma at the pinned commit — the first cargo build takes minutes; progress is in the plugin's install log surface (stderr), the result lands here", false)
+    installProcess.running = true
+  }
+
+  function ctl(verb) {
+    if (ctlProcess.running) return
+    ctlProcess.command = [ctlPath, verb]
+    ctlProcess.running = true
+  }
+
+  function runForma(sub) {
+    if (runProcess.running) return
+    var script = scriptField.text
+    if (script.trim() === "") {
+      showResult("the script is empty — write a Forma-Pipe script (or keep the flange sample) and run again", true)
+      return
+    }
+    root.runSummary = ""
+    runProcess.command = [runPath, sub, "--script", script]
+    runProcess.running = true
+  }
+
+  Probe {
+    id: probe
+    intervalSec: 20
+    onStatusChanged: root.applySettings()
+  }
+
+  Process {
+    id: installProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.ok) {
+          root.showResult("installed: " + String(r.version || "forma")
+            + " at pin " + String(r.pin || "").substring(0, 7), false)
+        } else {
+          root.showResult("install failed: "
+            + String(r && r.error ? r.error : "no readable result"), true)
+        }
+        probe.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: ctlProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.ok === false) {
+          root.showResult("server control failed: "
+            + String(r.error || "no detail"), true)
+        }
+        probe.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: runProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (!r) {
+          root.runSummary = "the run returned no readable result"
+          return
+        }
+        if (!r.ok) {
+          root.runSummary = "FAILED — " + String(r.error || "forma run failed")
+            + (r.stderr ? "\n" + String(r.stderr) : "")
+          return
+        }
+        var lines = ["ok — forma " + String(r.subcommand || "")
+          + " in " + String(r.ms || 0) + " ms"]
+        var outs = r.outputs || []
+        for (var i = 0; i < outs.length; i++) {
+          lines.push(String(outs[i].kind || "out") + ": "
+            + String(outs[i].path || "") + " (" + String(outs[i].bytes || 0) + " bytes)")
+        }
+        if (r.stdout && String(r.stdout).trim() !== "")
+          lines.push("— output —\n" + String(r.stdout).trim())
+        root.runSummary = lines.join("\n")
+      }
+    }
+  }
+
+  Process {
+    id: stateProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: probe.refresh()
+    }
+  }
+
+  Process {
+    id: chatAskProcess
+    running: false
+    stdout: SplitParser {
+      onRead: function (line) { root.onChatEvent(line) }
+    }
+    onRunningChanged: {
+      // A process that ends without a done/error event must
+      // not leave a forever-pending slot.
+      if (!running && root.pendingChat && !root.pendingChat.failed
+          && root.liveChatReply === "") {
+        root.liveChatReply = "the ask ended without an answer — see the Tessera panel's serve log"
+        root.pendingChat.failed = true
+      }
+    }
+  }
+
+  Process {
+    id: chatThreadProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.records) root.chatThread = r.records
+      }
+    }
+  }
+
+  // One process for both proposal taps (apply-script and run):
+  // an apply result carries the script payload, which lands in
+  // the editor HERE — the panel owns the editor, the verb only
+  // validated and recorded the tap. A run result's receipt is
+  // already in the thread as a system note; reloading shows it.
+  Process {
+    id: chatActionProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.ok && typeof r.script === "string") {
+          if (r.mode === "append")
+            scriptField.text = scriptField.text + "\n" + r.script
+          else
+            scriptField.text = r.script
+          root.showResult("script applied to the editor — not run; Eval is a separate tap", false)
+        } else if (r && r.ok === false && r.reason) {
+          root.showResult(String(r.reason), true)
+        }
+        loadThread()
+        probe.refresh()
+      }
+    }
+  }
+
+  FloatingWindow {
+    id: window
+    title: "Forma"
+    color: Color.popups.background
+    implicitWidth: Math.min(root.expanded ? 860 : 620,
+      Screen.width > 0 ? Screen.width - 40 : 620)
+    implicitHeight: Math.min(root.expanded ? 940 : 720,
+      Screen.height > 0 ? Screen.height - 60 : 720)
+    visible: false
+
+    onVisibleChanged: {
+      if (!visible && !root.closingFromHost) root.requestClose()
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      color: Color.popups.background
+      radius: Style.cornerRadius
+      focus: true
+      Keys.onEscapePressed: root.requestClose()
+
+      Flickable {
+        id: flick
+        anchors.fill: parent
+        anchors.margins: Style.space(16)
+        contentWidth: width
+        contentHeight: panelCol.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        ColumnLayout {
+          id: panelCol
+          width: flick.width
+          spacing: Style.space(10)
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+
+            // The Imbue hex mark: gold means live/active in
+            // estate grammar — here, forma-server answering.
+            Canvas {
+              id: hexMark
+              width: 22
+              height: 22
+              property bool live: probe.serverRunning
+              onLiveChanged: requestPaint()
+              onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                var w = width, h = height, cx = w / 2, cy = h / 2
+                var r = Math.min(w, h) / 2 - 1
+                ctx.beginPath()
+                for (var i = 0; i < 6; i++) {
+                  var a = Math.PI / 3 * i - Math.PI / 2
+                  var x = cx + r * Math.cos(a), y = cy + r * Math.sin(a)
+                  if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                }
+                ctx.closePath()
+                ctx.fillStyle = live ? "#C9A227"
+                  : Qt.darker(Color.foreground, 1.8)
+                ctx.fill()
+              }
+            }
+
+            Text {
+              text: "Forma"
+              color: Color.foreground
+              font.pixelSize: Style.font.title || Style.font.body
+              font.bold: true
+            }
+
+            Text {
+              Layout.fillWidth: true
+              text: !probe.status ? "checking…"
+                : !probe.installed ? "not installed"
+                : probe.version
+                  + (probe.serverRunning ? "  ·  server :" + probe.serverPort : "  ·  server down")
+              color: Qt.darker(Color.foreground, 1.5)
+              font.pixelSize: Style.font.caption
+            }
+
+            Button {
+              text: root.expanded ? "Shrink" : "Expand"
+              onClicked: {
+                root.expanded = !root.expanded
+                root.saveSetting("expanded", root.expanded)
+              }
+            }
+
+            Button {
+              text: "Refresh"
+              onClicked: probe.refresh()
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            visible: root.notice !== ""
+            text: root.notice
+            color: root.noticeIsError ? "#c0392b" : Color.foreground
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+          }
+
+          // Not installed: say what Install does, plainly.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Forma is not installed"
+            visible: probe.status !== null && !probe.installed
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Install clones wrong-nebula/forma at the pinned commit ("
+                  + "ead121e) into this plugin's state dir and builds it with "
+                  + "cargo (forma, forma-mcp, forma-server). Nothing is "
+                  + "installed system-wide, and no CUDA toolkit or driver is "
+                  + "touched — forma is a zero-GPU engine. The first build "
+                  + "takes minutes."
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Button {
+                text: installProcess.running ? "Installing…" : "Install forma"
+                enabled: !installProcess.running
+                onClicked: root.install()
+              }
+            }
+          }
+
+          // Installed but the checkout moved off the pin.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Install is off the pin"
+            visible: probe.installed && !probe.pinCurrent
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "The installed forma reports pin " + probe.pinShort
+                  + ", but this plugin's pin is ead121e. Refresh re-checks "
+                  + "out the pinned commit and rebuilds."
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Button {
+                text: installProcess.running ? "Refreshing…" : "Refresh install"
+                enabled: !installProcess.running
+                onClicked: root.install()
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Status"
+            visible: probe.installed
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Engine: " + probe.version + "  ·  pin " + probe.pinShort
+                  + (probe.pinCurrent ? " (current)" : " (STALE)")
+                  + (probe.builtAt ? "  ·  built " + probe.builtAt.substring(0, 10) : "")
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Binaries: " + probe.binDir
+                  + " (forma, forma-mcp for agent clients, forma-server)"
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: probe.serverRunning
+                  ? "Server: running on 127.0.0.1:" + probe.serverPort
+                    + (probe.serverHealth
+                      ? "  ·  health ok, forma-server "
+                        + String(probe.serverHealth.version || "?")
+                        + ", " + String(probe.serverHealth.workers || "?")
+                        + " workers"
+                      : "")
+                  : "Server: not running (the CLI and MCP server work without it)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "GPU / CUDA (status only)"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: probe.nvidiaSmi
+                  ? "GPU: " + (probe.gpuName || "NVIDIA GPU")
+                    + (probe.gpuDriver ? "  ·  driver " + probe.gpuDriver : "")
+                  : "GPU: no NVIDIA GPU answered (nvidia-smi absent or no device)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "CUDA toolkit (nvcc): " + (probe.cudaToolkit ? "present" : "not on PATH")
+                  + "  ·  Tessera lane: " + (probe.tesseraPresent
+                    ? "present (CUDA on this box is the Tessera lane's)"
+                    : "not detected")
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Forma needs no GPU and no CUDA: its studio renderer is "
+                  + "zero-GPU by design and every forma binary is CPU. This "
+                  + "block is a status read — the plugin installs no toolkit "
+                  + "or driver, and if a future forma ever needs CUDA, the "
+                  + "route is the Tessera lane (somacomarchy.tessera)."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "forma-server (HTTP worker)"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Button {
+                  text: "Start server"
+                  enabled: probe.installed && !probe.serverRunning && !ctlProcess.running
+                  onClicked: root.ctl("start")
+                }
+
+                Button {
+                  text: "Stop server"
+                  enabled: probe.serverRunning && !ctlProcess.running
+                  onClicked: root.ctl("stop")
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "binds 127.0.0.1:" + root.serverPort + " only — "
+                    + "GET /health, GET /spec, POST /v1/eval, POST /v1/process"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "The server is forma's opt-in HTTP worker for agent "
+                  + "pipelines. The CLI below and the forma-mcp stdio server "
+                  + "do not need it. Port and workers are Settings below and "
+                  + "apply at the next start."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Run a script"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              TextArea {
+                id: scriptField
+                Layout.fillWidth: true
+                Layout.preferredHeight: 110
+                text: "flange = box(4, 2, 0.4)\n  | cut(cyl(0.5, 1))\n  | cut(cyl(0.25, 1), at=[(-1.4,-0.5,0), (-1.4,0.5,0), (1.4,-0.5,0), (1.4,0.5,0)])"
+                wrapMode: TextArea.Wrap
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                font.family: "monospace"
+                background: Rectangle {
+                  color: Color.popups.background
+                  radius: Style.cornerRadius
+                  border.color: Qt.darker(Color.foreground, 1.8)
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Button {
+                  text: runProcess.running ? "Running…" : "Eval (.glb)"
+                  enabled: probe.installed && !runProcess.running
+                  onClicked: root.runForma("eval")
+                }
+
+                Button {
+                  text: "Render (.png)"
+                  enabled: probe.installed && !runProcess.running
+                  onClicked: root.runForma("render")
+                }
+
+                Button {
+                  text: "Draw (.svg)"
+                  enabled: probe.installed && !runProcess.running
+                  onClicked: root.runForma("draw")
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "runs are one-shot forma CLI calls; script + artifacts are kept in the state dir's runs/ folder"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              TextEdit {
+                Layout.fillWidth: true
+                visible: root.runSummary !== ""
+                text: root.runSummary
+                readOnly: true
+                selectByMouse: true
+                color: Color.foreground
+                font.pixelSize: Style.font.caption
+                wrapMode: TextEdit.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Chat — this surface, with the local model"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "The native chat call on the forma surface (SOM-DOC-11018): every ask carries this panel's own state — the current script and the latest run receipts — so the model answers about THIS geometry, with its measured verdicts. Proposals in a reply are offers: applying a script and running a run are separate taps, and geometry proposals are design cards for the headless Blender lane — they state what that lane would invoke and never execute here."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              ListView {
+                id: chatView
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.expanded ? 380 : 260
+                clip: true
+                spacing: Style.space(8)
+                model: root.chatModel
+                onCountChanged: positionViewAtEnd()
+
+                delegate: ColumnLayout {
+                  width: ListView.view.width
+                  spacing: Style.space(2)
+
+                  // System note: a run's measured receipt, an
+                  // applied marker — the thread's evidence.
+                  Text {
+                    Layout.fillWidth: true
+                    visible: modelData.rowKind === "note"
+                    text: "· " + String(modelData.text || "")
+                    color: Qt.darker(Color.foreground, 1.3)
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.Wrap
+                  }
+
+                  // Exchange: the person's words.
+                  Text {
+                    Layout.fillWidth: true
+                    visible: modelData.rowKind === "exchange"
+                    text: "you — " + String(modelData.prompt || "")
+                    color: modelData.pending ? "#C9A227" : Color.accent
+                    font.pixelSize: Style.font.body
+                    wrapMode: Text.Wrap
+                  }
+
+                  // Exchange: the model's reply (or the live
+                  // slot while it generates, or the honest
+                  // error in the slot the reply would fill).
+                  TextEdit {
+                    Layout.fillWidth: true
+                    visible: modelData.rowKind === "exchange"
+                    text: modelData.pending && String(modelData.reply || "") === ""
+                      ? "asking… " + root.chatElapsed + "s — generation is the slow part on CPU; the reply grows here as it streams"
+                      : String(modelData.reply || "")
+                    readOnly: true
+                    selectByMouse: true
+                    color: modelData.failed
+                      ? "#c0392b"
+                      : modelData.pending
+                        ? Qt.darker(Color.foreground, 1.2)
+                        : Color.foreground
+                    font.pixelSize: Style.font.body
+                    wrapMode: TextEdit.Wrap
+                  }
+
+                  // Proposal card: typed, labeled with its
+                  // risk class, executed only by its tap.
+                  Rectangle {
+                    Layout.fillWidth: true
+                    visible: modelData.rowKind === "proposal"
+                    color: "transparent"
+                    radius: Style.cornerRadius
+                    border.width: 1
+                    border.color: modelData.prop && modelData.prop.risk === "design"
+                      ? "#7d6608" : Qt.darker(Color.foreground, 1.8)
+                    implicitHeight: propCol.implicitHeight + 16
+
+                    ColumnLayout {
+                      id: propCol
+                      anchors.fill: parent
+                      anchors.margins: 8
+                      spacing: Style.space(4)
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: modelData.prop
+                          ? (modelData.prop.risk === "design"
+                              ? "PROPOSAL · DESIGN — "
+                              : modelData.prop.risk === "edit"
+                                ? "PROPOSAL · EDIT — "
+                                : "PROPOSAL · ACT — ")
+                            + String(modelData.prop.label || modelData.prop.kind || "")
+                          : ""
+                        color: Color.foreground
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        visible: modelData.prop && modelData.prop.kind === "pipe-script"
+                        text: modelData.prop
+                          ? "a Forma-Pipe script for the editor (mode: "
+                            + String(modelData.prop.mode || "replace")
+                            + "). Applying puts it in the editor above — it does not run it."
+                          : ""
+                        color: Qt.darker(Color.foreground, 1.5)
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.Wrap
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        visible: modelData.prop && modelData.prop.kind === "run"
+                        text: modelData.prop
+                          ? "runs bin/forma-run " + String(modelData.prop.subcommand || "")
+                            + " on the editor's current script; the measured receipt lands in this thread."
+                          : ""
+                        color: Qt.darker(Color.foreground, 1.5)
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.Wrap
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        visible: modelData.prop && modelData.prop.kind === "geometry"
+                        text: modelData.prop
+                          ? String(modelData.prop.detail || "")
+                            + "\nWould invoke: " + String(modelData.prop.wouldInvoke || "")
+                            + " — design only; there is no run button because that pipe is not built into this plugin."
+                          : ""
+                        color: Qt.darker(Color.foreground, 1.3)
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.Wrap
+                      }
+
+                      RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.space(8)
+                        visible: modelData.prop && modelData.prop.kind !== "geometry"
+
+                        Button {
+                          visible: modelData.prop && modelData.prop.kind === "pipe-script"
+                          text: modelData.prop && modelData.prop.applied
+                            ? "Applied" : "Apply to editor"
+                          enabled: modelData.prop && !modelData.prop.applied
+                            && !chatActionProcess.running
+                          onClicked: root.applyProposal(modelData.recordId, modelData.prop)
+                        }
+
+                        Button {
+                          visible: modelData.prop && modelData.prop.kind === "run"
+                          text: modelData.prop && modelData.prop.ran
+                            ? "Ran (exit " + String(modelData.prop.runExit) + ")"
+                            : modelData.prop
+                              ? "Run forma " + String(modelData.prop.subcommand || "")
+                              : ""
+                          enabled: modelData.prop && !modelData.prop.ran
+                            && !chatActionProcess.running
+                          onClicked: root.runProposal(modelData.recordId, modelData.prop)
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          text: "your tap is the act — nothing here runs from the reply alone"
+                          color: Qt.darker(Color.foreground, 1.6)
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.Wrap
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Text {
+                  anchors.centerIn: parent
+                  visible: chatView.count === 0
+                  text: "No chat yet on this surface — ask below about the script or its receipts."
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.body
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                TextArea {
+                  id: chatField
+                  Layout.fillWidth: true
+                  Layout.preferredHeight: 56
+                  placeholderText: "ask about this surface… (Enter sends, Shift+Enter newline)"
+                  wrapMode: TextArea.Wrap
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  background: Rectangle {
+                    color: Color.popups.background
+                    radius: Style.cornerRadius
+                    border.color: Qt.darker(Color.foreground, 1.8)
+                  }
+                  Keys.onPressed: function (event) {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && !(event.modifiers & Qt.ShiftModifier)) {
+                      event.accepted = true
+                      root.chatAsk()
+                    }
+                  }
+                }
+
+                Button {
+                  text: chatAskProcess.running ? "…" : "Ask"
+                  enabled: !chatAskProcess.running
+                  onClicked: root.chatAsk()
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Thread-aware: each ask sends the last " + root.chatHistoryDepth
+                  + " exchanges plus this surface's state. The thread is this surface's own log ("
+                  + root.chatThread.length + " records), keyed surface: forma. If the model does not answer, the error names the Tessera panel — this panel starts no server."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Settings"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(6)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Server port"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: serverPortBox
+                  from: 1024
+                  to: 65535
+                  stepSize: 1
+                  editable: true
+                  value: root.serverPort
+                  onValueModified: {
+                    root.serverPort = value
+                    root.saveSetting("serverPort", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "loopback port for forma-server (8791 default, clear of the Tessera server's 8080)"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Server workers"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: serverWorkersBox
+                  from: 1
+                  to: 32
+                  stepSize: 1
+                  editable: true
+                  value: root.serverWorkers
+                  onValueModified: {
+                    root.serverWorkers = value
+                    root.saveSetting("serverWorkers", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "forma-server worker threads"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Render size"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: renderSizeBox
+                  from: 128
+                  to: 4096
+                  stepSize: 128
+                  editable: true
+                  value: root.renderSize
+                  onValueModified: {
+                    root.renderSize = value
+                    root.saveSetting("renderSize", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "pixel size for Render runs (forma --size)"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Strict runs"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                CheckBox {
+                  id: strictBox
+                  checked: root.strictDefault
+                  onToggled: {
+                    root.strictDefault = checked
+                    root.saveSetting("strictDefault", checked)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "runs pass --strict (manifold-strict eval); off passes --no-strict"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Autostart server"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                CheckBox {
+                  id: autoStartBox
+                  checked: root.autoStartServer
+                  onToggled: {
+                    root.autoStartServer = checked
+                    root.saveSetting("autoStartServer", checked)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "the service starts forma-server when the shell loads"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Chat max tokens"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: chatMaxTokensBox
+                  from: 256
+                  to: 32768
+                  stepSize: 256
+                  editable: true
+                  value: root.chatMaxTokens
+                  onValueModified: {
+                    root.chatMaxTokens = value
+                    root.saveSetting("chatMaxTokens", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "generation budget per chat ask — reasoning spends from the same budget"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Chat history"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: chatHistoryDepthBox
+                  from: 0
+                  to: 50
+                  stepSize: 1
+                  editable: true
+                  value: root.chatHistoryDepth
+                  onValueModified: {
+                    root.chatHistoryDepth = value
+                    root.saveSetting("chatHistoryDepth", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "prior chat exchanges sent with each ask (0 = the model sees only the surface state and your new message)"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Settings are stored by the panel itself (bin/forma-state) — no file editing. Port and workers apply at the next server start; strict and render size apply to the next run; chat settings apply to the next ask."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Bridge only: this panel wraps the external forma binaries (MIT, wrong-nebula/forma) built into the plugin state dir. forma-server binds loopback only; nothing here exposes forma on the network, and nothing installs CUDA — that lane is the Tessera panel's."
+            color: Qt.darker(Color.foreground, 1.6)
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+          }
+        }
+      }
+    }
+  }
+}

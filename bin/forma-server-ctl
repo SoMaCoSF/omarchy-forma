@@ -1,0 +1,154 @@
+#!/bin/bash
+# somacomarchy.forma server lifecycle: start / stop / status /
+# autostart for the opt-in forma-server HTTP worker.
+#
+# forma's core is a one-shot CLI; forma-server is the only
+# long-running process in the stack, and this script is its
+# only lifecycle owner. It binds loopback only, on the port
+# and worker count from the panel's own settings
+# (bin/forma-state) — never a hand-edited config.
+#
+# Usage:
+#   forma-server-ctl start      # JSON result; exit mirrors ok
+#   forma-server-ctl stop       # JSON result; exit mirrors ok
+#   forma-server-ctl status     # JSON result; exit 0
+#   forma-server-ctl autostart  # start iff the panel setting
+#                               # says so; JSON result; exit 0
+
+set -u
+
+state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
+bin_dir="$state_dir/bin"
+pid_file="$state_dir/forma-server.pid"
+log_file="$state_dir/forma-server.log"
+here="$(dirname "$0")"
+
+command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; exit 1; }
+mkdir -p "$state_dir"
+
+settings="$("$here/forma-state" get 2>/dev/null || echo '{}')"
+port="$(printf '%s' "$settings" | jq -r '.serverPort // 8791')"
+workers="$(printf '%s' "$settings" | jq -r '.serverWorkers // 4')"
+
+health() {
+  curl -sf -m 2 "http://127.0.0.1:$port/health" 2>/dev/null || echo ''
+}
+
+pid_alive() {
+  [[ -f $pid_file ]] || return 1
+  local pid
+  pid="$(cat "$pid_file" 2>/dev/null || echo '')"
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+status_json() {
+  local running=false pid=null h='null'
+  if pid_alive; then
+    pid="$(cat "$pid_file")"
+    local body
+    body="$(health)"
+    if [[ -n $body ]]; then
+      running=true
+      h="$(printf '%s' "$body" | jq -c '.' 2>/dev/null || echo 'null')"
+    fi
+  fi
+  jq -n --argjson running "$running" --argjson pid "${pid:-null}" \
+    --argjson port "${port:-8791}" --argjson health "$h" \
+    '{running: $running, pid: $pid, port: $port, health: $health}'
+}
+
+do_start() {
+  if [[ ! -x $bin_dir/forma-server ]]; then
+    jq -n '{ok: false, error: "forma-server is not installed — run Install in this panel first (bin/forma-install)"}'
+    return 1
+  fi
+  if pid_alive && [[ -n "$(health)" ]]; then
+    jq -n --argjson pid "$(cat "$pid_file")" --argjson port "${port:-8791}" \
+      '{ok: true, already: true, pid: $pid, port: $port}'
+    return 0
+  fi
+  # A stale pidfile (dead pid, or a live pid that is not our
+  # server answering) never blocks a start; it is replaced.
+  rm -f "$pid_file"
+  nohup "$bin_dir/forma-server" --bind "127.0.0.1:$port" --workers "$workers" \
+    >> "$log_file" 2>&1 &
+  local pid=$!
+  echo "$pid" > "$pid_file"
+  local i
+  for i in $(seq 1 20); do
+    if [[ -n "$(health)" ]]; then
+      jq -n --argjson pid "$pid" --argjson port "${port:-8791}" \
+        '{ok: true, already: false, pid: $pid, port: $port}'
+      return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  jq -n --arg log "$log_file" \
+    '{ok: false, error: ("forma-server did not answer /health after start — see " + $log)}'
+  return 1
+}
+
+do_stop() {
+  if ! pid_alive; then
+    rm -f "$pid_file"
+    jq -n '{ok: true, already: true}'
+    return 0
+  fi
+  local pid
+  pid="$(cat "$pid_file")"
+  kill -TERM "$pid" 2>/dev/null || true
+  local i
+  for i in $(seq 1 12); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pid_file"
+  jq -n --argjson pid "$pid" '{ok: true, already: false, pid: $pid}'
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    do_start
+    exit $?
+    ;;
+  stop)
+    do_stop
+    exit $?
+    ;;
+  status)
+    status_json
+    exit 0
+    ;;
+  autostart)
+    auto="$(printf '%s' "$settings" | jq -r '.autoStartServer // false')"
+    if [[ $auto != "true" ]]; then
+      jq -n '{ok: true, started: false, reason: "autoStartServer is off (a panel setting)"}'
+      exit 0
+    fi
+    if [[ ! -x $bin_dir/forma-server ]]; then
+      jq -n '{ok: true, started: false, reason: "forma is not installed yet"}'
+      exit 0
+    fi
+    if pid_alive && [[ -n "$(health)" ]]; then
+      jq -n '{ok: true, started: false, reason: "already running"}'
+      exit 0
+    fi
+    if do_start >/dev/null 2>&1; then
+      jq -n '{ok: true, started: true}'
+    else
+      jq -n --arg log "$log_file" \
+        '{ok: true, started: false, reason: ("start failed — see " + $log)}'
+    fi
+    exit 0
+    ;;
+  *)
+    echo "usage: forma-server-ctl start | stop | status | autostart" >&2
+    exit 2
+    ;;
+esac

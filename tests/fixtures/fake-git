@@ -1,0 +1,39 @@
+#!/bin/bash
+# Fake git for the forma-panel test suite: just enough surface
+# for bin/forma-install — clone / remote get-url / fetch /
+# checkout / rev-parse — backed by plain files under .git/.
+# The "repo" content is $FAKE_FORMA_FIXTURE; the initial HEAD
+# is $FAKE_FORMA_HEAD.
+set -u
+dir="."
+if [[ ${1:-} == "-C" ]]; then dir="$2"; shift 2; fi
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  clone)
+    # args: [--quiet] URL DEST
+    url="${@: -2:1}"
+    dest="${@: -1}"
+    mkdir -p "$dest"
+    cp -r "$FAKE_FORMA_FIXTURE/." "$dest/"
+    mkdir -p "$dest/.git"
+    printf '%s' "$url" > "$dest/.git/ORIGIN"
+    printf '%s' "${FAKE_FORMA_HEAD:-}" > "$dest/.git/HEAD"
+    ;;
+  remote)
+    cat "$dir/.git/ORIGIN"
+    ;;
+  fetch)
+    exit 0
+    ;;
+  checkout)
+    printf '%s' "${@: -1}" > "$dir/.git/HEAD"
+    ;;
+  rev-parse)
+    cat "$dir/.git/HEAD"
+    echo
+    ;;
+  *)
+    echo "fake-git: unhandled '$cmd'" >&2
+    exit 1
+    ;;
+esac

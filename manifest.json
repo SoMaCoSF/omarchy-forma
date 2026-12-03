@@ -1,0 +1,18 @@
+{
+  "author": "SoMaCoSF",
+  "description": "Runs forma (wrong-nebula/forma, MIT): a pure-Rust headless 3D polyhedral modeling engine for agents \u2014 a one-shot CLI (eval/render/draw), an MCP server, and an opt-in HTTP worker (forma-server). This panel installs forma at a pinned commit into the plugin state dir and builds it with cargo, owns the forma-server lifecycle (loopback only, port and workers are panel settings), and runs scripts through the CLI with typed results. Every setting is a panel control persisted by the panel itself \u2014 no file editing. Forma is a zero-GPU engine (its studio renderer is CPU by design): this plugin installs no CUDA toolkit or driver and forma needs none; the panel reports GPU/CUDA state and the Tessera lane's presence as status only, because CUDA on an Omarchy box is installed and owned by somacomarchy.tessera. The panel also carries the native chat call on the forma surface (SOM-DOC-11018): a thread-aware chat with the local Tessera model that assembles each turn from this surface's own state (current script, latest run receipts) and renders the model's typed proposals \u2014 pipe-script (edit), run (act), geometry (design, toward the headless Blender lane, never executed here) \u2014 as tap-to-execute cards.",
+  "entryPoints": {
+    "panel": "Panel.qml",
+    "service": "Service.qml"
+  },
+  "id": "somacomarchy.forma",
+  "keepLoaded": true,
+  "kinds": [
+    "service",
+    "panel"
+  ],
+  "license": "MIT",
+  "name": "Forma",
+  "schemaVersion": 1,
+  "version": "0.2.0"
+}

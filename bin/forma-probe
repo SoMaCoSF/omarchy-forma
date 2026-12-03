@@ -1,0 +1,114 @@
+#!/bin/bash
+# somacomarchy.forma probe: print ONE JSON status object for
+# the panel.
+#
+# Everything the panel knows comes from this script, read from
+# real surfaces:
+#   - install: the install receipt bin/forma-install wrote
+#     (install.json) plus a live `forma version` answer.
+#   - server: bin/forma-server-ctl status (pidfile + GET
+#     /health on loopback).
+#   - gpu: nvidia-smi and nvcc presence, and the Tessera lane's
+#     presence (the tesserax binary and the somacomarchy.tessera
+#     plugin). This is a STATUS read only: forma is a zero-GPU
+#     engine — its studio renderer is CPU by design — and CUDA
+#     on an Omarchy box is installed and owned by the Tessera
+#     lane. This plugin never installs CUDA, a toolkit, or a
+#     driver, and never asks forma to use a GPU it does not
+#     need.
+#   - settings: this panel's own state (bin/forma-state get).
+# The QML never invents state: a field this script could not
+# read stays null/false and the panel says so.
+#
+# Usage: forma-probe
+# Exit code is always 0; failures are fields in the JSON.
+
+PIN="ead121e73d28bb0b7fd02a2b6e63fa5e7c076fb8"
+
+state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
+receipt="$state_dir/install.json"
+bin_dir="$state_dir/bin"
+here="$(dirname "$0")"
+
+tessera_home="${TESSERA_HOME:-$HOME}"
+tessera_bin="$tessera_home/.local/bin/tesserax"
+tessera_plugin="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/somacomarchy.tessera"
+tessera_state="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tessera"
+
+if ! command -v jq >/dev/null 2>&1; then
+  printf '{"error":"jq not found on PATH","install":{"installed":false},"server":{"running":false},"settings":null}\n'
+  exit 0
+fi
+
+# --- install -------------------------------------------------
+installed=false
+pin_installed=null
+version=null
+built_at=null
+if [[ -f $receipt ]] && jq -e '.' "$receipt" >/dev/null 2>&1 && [[ -x $bin_dir/forma ]]; then
+  live_version="$("$bin_dir/forma" version 2>/dev/null || echo '')"
+  if [[ -n $live_version ]]; then
+    installed=true
+    pin_installed="$(jq -c '.pin // null' "$receipt")"
+    version="$(jq -cn --arg v "$live_version" '$v')"
+    built_at="$(jq -c '.builtAt // null' "$receipt")"
+  fi
+fi
+pin_current=false
+if [[ $installed == true && $pin_installed != "null" ]]; then
+  [[ $(printf '%s' "$pin_installed" | jq -r '.') == "$PIN" ]] && pin_current=true
+fi
+
+# --- server --------------------------------------------------
+server="$("$here/forma-server-ctl" status 2>/dev/null || echo '{"running":false}')"
+printf '%s' "$server" | jq -e '.' >/dev/null 2>&1 || server='{"running":false}'
+
+# --- gpu / cuda / tessera lane -------------------------------
+smi=false
+gpu_name=null
+gpu_driver=null
+if command -v nvidia-smi >/dev/null 2>&1; then
+  smi=true
+  line="$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | head -n 1 || echo '')"
+  if [[ -n $line ]]; then
+    gpu_name="$(jq -cn --arg v "${line%%,*}" '$v')"
+    rest="${line#*, }"
+    [[ $rest != "$line" ]] && gpu_driver="$(jq -cn --arg v "$rest" '$v')"
+  fi
+fi
+nvcc=false
+command -v nvcc >/dev/null 2>&1 && nvcc=true
+tess_bin=false; [[ -x $tessera_bin ]] && tess_bin=true
+tess_plugin=false; [[ -d $tessera_plugin ]] && tess_plugin=true
+tess_state=false; [[ -d $tessera_state ]] && tess_state=true
+
+# --- settings ------------------------------------------------
+settings="$("$here/forma-state" get 2>/dev/null || echo 'null')"
+
+jq -n \
+  --argjson installed "$installed" \
+  --argjson pinInstalled "$pin_installed" \
+  --arg pinTarget "$PIN" \
+  --argjson pinCurrent "$pin_current" \
+  --argjson version "$version" \
+  --argjson builtAt "$built_at" \
+  --arg binDir "$bin_dir" \
+  --argjson server "$server" \
+  --argjson nvidiaSmi "$smi" \
+  --argjson gpuName "$gpu_name" \
+  --argjson gpuDriver "$gpu_driver" \
+  --argjson cudaToolkit "$nvcc" \
+  --argjson tessBin "$tess_bin" \
+  --argjson tessPlugin "$tess_plugin" \
+  --argjson tessState "$tess_state" \
+  --argjson settings "$settings" \
+  '{install: {installed: $installed, pin: $pinInstalled,
+              pinTarget: $pinTarget, pinCurrent: $pinCurrent,
+              version: $version, builtAt: $builtAt, binDir: $binDir},
+    server: $server,
+    gpu: {nvidiaSmi: $nvidiaSmi, name: $gpuName, driver: $gpuDriver,
+          cudaToolkit: $cudaToolkit,
+          tesseraLane: {binary: $tessBin, plugin: $tessPlugin,
+                        state: $tessState}},
+    formaGpuNeed: "none",
+    settings: $settings}'

@@ -1,0 +1,92 @@
+#!/bin/bash
+# somacomarchy.forma installer: fetch forma (wrong-nebula/forma)
+# at the pinned commit, build it with cargo, and lay the three
+# binaries (forma, forma-mcp, forma-server) into this plugin's
+# state dir. Nothing is installed system-wide; no CUDA toolkit
+# or driver is touched — forma is a zero-GPU engine and CUDA on
+# an Omarchy box belongs to the Tessera lane, never to this
+# plugin.
+#
+# The pin is the contract: installs and refreshes land exactly
+# on PIN. Moving the pin is a plugin release decision, not a
+# panel setting. FORMA_REPO_URL / FORMA_PIN exist as seams for
+# the test suite (a fixture repo + fake toolchain), not as user
+# configuration.
+#
+# Usage: forma-install
+# Output: progress on stderr, ONE JSON result object on stdout:
+#   {"ok":true,"pin":"...","version":"forma 0.4.0","binDir":"..."}
+#   {"ok":false,"error":"..."}
+# Exit code mirrors ok.
+
+set -u
+
+PIN="${FORMA_PIN:-ead121e73d28bb0b7fd02a2b6e63fa5e7c076fb8}"
+REPO="${FORMA_REPO_URL:-https://github.com/wrong-nebula/forma.git}"
+
+state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
+src_dir="$state_dir/src"
+bin_dir="$state_dir/bin"
+receipt="$state_dir/install.json"
+
+fail() {
+  jq -n --arg e "$1" '{ok: false, error: $e}'
+  exit 1
+}
+
+command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; exit 1; }
+command -v git >/dev/null 2>&1 || fail "git not found on PATH — forma is installed from its git repo; install git and retry"
+command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH — forma is a Rust workspace; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
+
+mkdir -p "$state_dir" "$bin_dir"
+
+if [[ -d $src_dir/.git ]]; then
+  current_remote="$(git -C "$src_dir" remote get-url origin 2>/dev/null || echo '')"
+  if [[ $current_remote != "$REPO" ]]; then
+    fail "existing checkout at $src_dir points at '$current_remote', not '$REPO' — move it aside and retry (nothing was changed)"
+  fi
+  echo "forma-install: updating checkout at $src_dir" >&2
+  git -C "$src_dir" fetch --quiet origin \
+    || fail "git fetch failed for $REPO (network?) — checkout left as it was"
+else
+  echo "forma-install: cloning $REPO into $src_dir" >&2
+  git clone --quiet "$REPO" "$src_dir" \
+    || fail "git clone failed for $REPO (network?)"
+fi
+
+git -C "$src_dir" checkout --quiet "$PIN" \
+  || fail "git checkout of pin $PIN failed — the pinned commit is not in the fetched history"
+head_now="$(git -C "$src_dir" rev-parse HEAD 2>/dev/null || echo '')"
+[[ $head_now == "$PIN" ]] || fail "checkout landed on $head_now, not the pin $PIN — refusing to build an unpinned tree"
+
+echo "forma-install: building at pin $PIN (cargo build --release; the first build takes minutes)" >&2
+if ! (cd "$src_dir" && cargo build --release -p forma-cli -p forma-mcp -p forma-server) >&2; then
+  fail "cargo build failed — see the build output above; the previous install (if any) is untouched"
+fi
+
+for b in forma forma-mcp forma-server; do
+  [[ -x $src_dir/target/release/$b ]] \
+    || fail "build finished but target/release/$b is missing — the workspace layout changed upstream; the pin needs a review"
+  cp "$src_dir/target/release/$b" "$bin_dir/$b"
+  chmod +x "$bin_dir/$b"
+done
+
+version="$("$bin_dir/forma" version 2>/dev/null || echo '')"
+[[ -n $version ]] || fail "installed forma binary does not answer 'forma version' — build product is not runnable here"
+
+built_at="$(date -Iseconds)"
+jq -n \
+  --arg pin "$PIN" \
+  --arg repo "$REPO" \
+  --arg version "$version" \
+  --arg builtAt "$built_at" \
+  --arg binDir "$bin_dir" \
+  '{pin: $pin, repo: $repo, version: $version, builtAt: $builtAt,
+    binDir: $binDir, binaries: ["forma", "forma-mcp", "forma-server"]}' \
+  > "$receipt"
+
+jq -n \
+  --arg pin "$PIN" \
+  --arg version "$version" \
+  --arg binDir "$bin_dir" \
+  '{ok: true, pin: $pin, version: $version, binDir: $binDir}'

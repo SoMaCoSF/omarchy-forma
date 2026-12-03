@@ -1,0 +1,15 @@
+#!/bin/bash
+# Fake cargo for the forma-panel test suite: `cargo build
+# --release ...` materializes the three forma binaries from
+# $FAKE_FORMA_BIN into ./target/release/.
+set -u
+if [[ ${1:-} == "build" ]]; then
+  mkdir -p target/release
+  for b in forma forma-mcp forma-server; do
+    cp "$FAKE_FORMA_BIN/$b" "target/release/$b"
+    chmod +x "target/release/$b"
+  done
+  exit 0
+fi
+echo "fake-cargo: unhandled '$*'" >&2
+exit 1

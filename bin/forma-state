@@ -1,0 +1,130 @@
+#!/bin/bash
+# somacomarchy.forma UI state: this panel's own settings,
+# persisted in the panel's state dir across summons.
+#
+# Panel-editing law (founder, 2026-12-02): every setting lives
+# behind a panel control; this script is the panel's own write
+# path, never a hand edit. Settings:
+#   serverPort      int 1024..65535, default 8791 — loopback
+#                   port forma-server binds when this panel
+#                   starts it (8791, not forma-server's own
+#                   8080 default, so it never collides with the
+#                   Tessera server's port on the same box).
+#   serverWorkers   int 1..32, default 4 — forma-server worker
+#                   threads.
+#   strictDefault   bool, default true — new eval/render/draw
+#                   runs pass --strict (forma's own default is
+#                   also strict; the control exists so a run can
+#                   be loosened from the panel, not a file).
+#   renderSize      int 128..4096, default 512 — pixel size for
+#                   render runs (forma --size).
+#   autoStartServer bool, default false — the service starts
+#                   forma-server on shell load.
+#   expanded        bool, default false — the window's big shape.
+#   chatMaxTokens   int 256..32768, default 8192 — generation
+#                   budget per chat ask (SOM-DOC-11018; reasoning
+#                   spends from the same budget).
+#   chatHistoryDepth int 0..50, default 8 — prior chat exchanges
+#                   sent with each chat ask.
+#
+# Corrupt-file discipline: a state file that does not parse is
+# reported on stderr and PRESERVED (renamed aside), never
+# silently wiped; the panel then starts from defaults.
+#
+# Usage:
+#   forma-state get
+#   forma-state set <key> <value>
+
+state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
+state_file="$state_dir/ui-state.json"
+
+defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8}'
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "forma-state: jq not found on PATH" >&2
+  exit 2
+fi
+
+mkdir -p "$state_dir"
+
+# Merge order: defaults under the stored file, so a stored file
+# from an older version still yields every key.
+merged() {
+  if [[ -f $state_file ]] && jq -e '.' "$state_file" >/dev/null 2>&1; then
+    jq -cn --argjson d "$defaults" --slurpfile s "$state_file" \
+      '$d + ($s[0] // {})'
+  else
+    printf '%s\n' "$defaults"
+  fi
+}
+
+case "${1:-}" in
+  get)
+    merged
+    exit 0
+    ;;
+  set)
+    key="${2:-}"
+    value="${3:-}"
+    if [[ -z $key ]]; then
+      echo "usage: forma-state set <key> <value>" >&2
+      exit 2
+    fi
+    if [[ -f $state_file ]] && ! jq -e '.' "$state_file" >/dev/null 2>&1; then
+      aside="$state_file.corrupt-$(date +%s)"
+      mv "$state_file" "$aside"
+      echo "forma-state: existing state did not parse; preserved at $aside" >&2
+    fi
+    case "$key" in
+      serverPort)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "forma-state: serverPort must be an integer" >&2; exit 2; }
+        if (( value < 1024 )); then value=1024; fi
+        if (( value > 65535 )); then value=65535; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      serverWorkers)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "forma-state: serverWorkers must be an integer" >&2; exit 2; }
+        if (( value < 1 )); then value=1; fi
+        if (( value > 32 )); then value=32; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      renderSize)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "forma-state: renderSize must be an integer" >&2; exit 2; }
+        if (( value < 128 )); then value=128; fi
+        if (( value > 4096 )); then value=4096; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      chatMaxTokens)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "forma-state: chatMaxTokens must be an integer" >&2; exit 2; }
+        if (( value < 256 )); then value=256; fi
+        if (( value > 32768 )); then value=32768; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      chatHistoryDepth)
+        [[ $value =~ ^[0-9]+$ ]] || { echo "forma-state: chatHistoryDepth must be an integer" >&2; exit 2; }
+        if (( value < 0 )); then value=0; fi
+        if (( value > 50 )); then value=50; fi
+        jqarg=(--argjson v "$value")
+        ;;
+      strictDefault|autoStartServer|expanded)
+        [[ $value == "true" || $value == "false" ]] \
+          || { echo "forma-state: $key must be true or false" >&2; exit 2; }
+        jqarg=(--argjson v "$value")
+        ;;
+      *)
+        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth)" >&2
+        exit 2
+        ;;
+    esac
+    current="$(merged)"
+    tmp="$(mktemp)"
+    printf '%s' "$current" | jq --arg k "$key" "${jqarg[@]}" \
+      '. + {($k): $v}' > "$tmp"
+    mv "$tmp" "$state_file"
+    exit 0
+    ;;
+  *)
+    echo "usage: forma-state get | set <key> <value>" >&2
+    exit 2
+    ;;
+esac

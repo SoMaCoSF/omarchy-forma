@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake `forma-mcp` placeholder: the real one is a stdio MCP
+# server; the plugin only installs it, never runs it.
+exit 0
