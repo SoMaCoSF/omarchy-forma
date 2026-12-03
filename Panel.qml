@@ -19,7 +19,9 @@ import qs.Commons
 // Forma's shape drives this panel's shape (BUILD.md has the
 // full read): forma's core is a ONE-SHOT CLI (eval / render /
 // draw), so runs are a verb here — script in, typed envelope
-// out, artifacts kept in the state dir's runs/ folder. The
+// out, artifacts kept in the runs folder (the panel's Runs
+// folder setting, default ~/Forma/runs — the operator's work
+// product in a folder they can open, not the state dir). The
 // only long-running process is the opt-in forma-server HTTP
 // worker, and this panel is its lifecycle owner (Start/Stop,
 // loopback only).
@@ -158,6 +160,12 @@ Item {
   // the Image caches nothing, so a note can never be
   // answered with an earlier render's pixels.
   property int chatImageNonce: 0
+  // The folder the last completed run landed in, exactly as
+  // its envelope named it (runsDir) — the panel answers
+  // "where did it go" on its own face, with an Open act
+  // pointing at that folder (the runs folder, never the
+  // state dir).
+  property string lastRunDir: ""
 
   // Preview state (panel-details item 1): the last finished
   // run as the preview window shows it — built ONCE per run
@@ -331,6 +339,11 @@ Item {
   property int renderSize: 512
   property bool autoStartServer: false
   property bool expanded: false
+  // The runs folder as the probe resolves it (the runsDir
+  // setting, else ~/Forma/runs): the Settings field shows
+  // this effective path, so what the operator reads is
+  // where the next run will actually land.
+  property string runsDir: ""
 
   function open(payloadJson) {
     window.visible = true
@@ -567,6 +580,7 @@ Item {
     chatHistoryDepth = probe.cfgChatHistoryDepth
     previewAutoOpen = probe.cfgPreviewAutoOpen
     activeTab = probe.cfgActiveTab
+    runsDir = probe.outputRoot
   }
 
   function saveSetting(key, value) {
@@ -784,6 +798,7 @@ Item {
     root.runImageName = ""
     root.runImageError = false
     root.runScriptSnapshot = script
+    root.lastRunDir = ""
     var cmd = [runPath, sub]
     if (kernelLane) cmd.push("--kernel")
     cmd.push("--script", script)
@@ -815,6 +830,20 @@ Item {
     root.runImageError = false
     root.runImageNonce = root.runImageNonce + 1
     root.runFinished = true
+    root.lastRunDir = (r && typeof r.runsDir === "string")
+      ? r.runsDir : ""
+  }
+
+  // Open the runs folder in the box's file manager: the
+  // last run's folder when a run has completed, else the
+  // runs folder the probe resolved. Always the output
+  // root — the state dir is plumbing, never the target.
+  function openRunsFolder() {
+    var dir = root.lastRunDir !== "" ? root.lastRunDir
+      : probe.outputRoot
+    if (dir === "" || openFolderProcess.running) return
+    openFolderProcess.command = ["xdg-open", dir]
+    openFolderProcess.running = true
   }
 
   // The preview verdict for one run envelope: the head line
@@ -1918,7 +1947,9 @@ Item {
 
                 Text {
                   Layout.fillWidth: true
-                  text: "runs are one-shot forma CLI calls; script + artifacts are kept in the state dir's runs/ folder"
+                  text: "runs are one-shot forma CLI calls; script + artifacts land in the runs folder — "
+                    + (probe.outputRoot || "~/Forma/runs")
+                    + " (the Runs folder setting on the Server tab)"
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap
@@ -1935,6 +1966,29 @@ Item {
                 color: Color.foreground
                 font.pixelSize: Style.font.caption
                 wrapMode: TextEdit.Wrap
+              }
+
+              // Where this run went, on the panel's face:
+              // the folder the completed run's envelope
+              // named, and the act that opens it.
+              RowLayout {
+                Layout.fillWidth: true
+                visible: root.runFinished && root.lastRunDir !== ""
+                spacing: Style.space(8)
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "this run landed in: " + root.lastRunDir
+                  color: Color.foreground
+                  font.pixelSize: Style.font.caption
+                  font.family: "monospace"
+                  wrapMode: Text.Wrap
+                }
+
+                Button {
+                  text: "Open runs folder"
+                  onClicked: root.openRunsFolder()
+                }
               }
 
               // The SEE block (v0.4.5): the current run's
@@ -2782,9 +2836,46 @@ Item {
                 }
               }
 
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Runs folder"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                TextField {
+                  id: runsDirField
+                  Layout.fillWidth: true
+                  text: root.runsDir
+                  placeholderText: "~/Forma/runs"
+                  selectByMouse: true
+                  onEditingFinished: {
+                    root.runsDir = text
+                    root.saveSetting("runsDir", text)
+                  }
+                }
+              }
+
               Text {
                 Layout.fillWidth: true
-                text: "Settings are stored by the panel itself (bin/forma-state) — no file editing. Port and workers apply at the next server start; strict and render size apply to the next run. Chat settings live on the Chat tab."
+                text: probe.outputRoot === ""
+                  ? "where every run lands — script, GLB, render and receipt — in a folder you can open"
+                  : probe.outputWritable
+                    ? "every run lands in " + probe.outputRoot + " — script, GLB, render and receipt, in a folder you can open. Applies to the next run; runs already made stay where they are. Clear the field and press Enter to return to the default, ~/Forma/runs."
+                    : "the runs folder " + probe.outputRoot + " is not writable — runs will refuse, naming it, until the folder is fixed or this setting changes."
+                color: probe.outputRoot !== "" && !probe.outputWritable
+                  ? Color.error : Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Settings are stored by the panel itself (bin/forma-state) — no file editing. Port and workers apply at the next server start; strict, render size and the runs folder apply to the next run. Chat settings live on the Chat tab."
                 color: Qt.darker(Color.foreground, 1.5)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
@@ -2969,7 +3060,31 @@ Item {
 
               Text {
                 Layout.fillWidth: true
-                text: "State dir: " + (probe.stateDir || "—")
+                text: "Runs folder (your work product): "
+                  + (probe.outputRoot || "—")
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: root.fmtBytes(probe.fpEntries
+                    ? probe.fpEntries.runs : null)
+                  + " · " + probe.runReceipts + " run receipts"
+                  + (probe.outputRoot === "" ? ""
+                     : probe.outputWritable ? " · writable"
+                       : " · NOT writable — runs refuse until it is fixed")
+                  + " — every run's script, artifacts and receipt; open it from the Script tab after a run"
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "State dir (machine records): "
+                  + (probe.stateDir || "—")
                   + " · total " + root.fmtBytes(probe.footprint
                       ? probe.footprint.totalBytes : null)
                 color: Color.foreground
@@ -2981,7 +3096,6 @@ Item {
                 Layout.fillWidth: true
                 text: probe.fpEntries
                   ? "install receipt " + root.fmtBytes(probe.fpEntries.installReceipt)
-                    + " · runs/ " + root.fmtBytes(probe.fpEntries.runs)
                     + " · chat thread " + root.fmtBytes(probe.fpEntries.chatThread)
                     + " · backups/ " + root.fmtBytes(probe.fpEntries.backups)
                     + " · ui-state " + root.fmtBytes(probe.fpEntries.uiState)
@@ -3024,7 +3138,9 @@ Item {
               Text {
                 Layout.fillWidth: true
                 text: "Run receipts: " + probe.runReceipts
-                  + " (runs/*.receipt.json — one envelope per completed run, the chat adapter's evidence)"
+                  + " (one envelope per completed run, in the runs folder — "
+                  + (probe.outputRoot || "~/Forma/runs")
+                  + " — the chat adapter's evidence)"
                 color: Color.foreground
                 font.pixelSize: Style.font.body
                 wrapMode: Text.Wrap

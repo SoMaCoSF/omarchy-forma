@@ -21,7 +21,8 @@ surface registration:
 
 The context adapter emits ONLY what the panel already holds:
 the installed forma's version + pin, the panel's current
-script, and the latest run receipts from state/runs/ (the
+script, and the latest run receipts from the runs folder
+(the panel's runsDir setting, else ~/Forma/runs — the
 measured verdicts forma-run persists: watertight / manifold /
 genus / volume / bbox lines as forma's --json output carries
 them). It reads no other plugin's state, no settings file, no
@@ -279,7 +280,24 @@ def thread_file():
 
 
 def runs_dir():
-    return os.path.join(state_dir(), "runs")
+    """The runs folder: bin/forma-run's output_root rule —
+    the panel's runsDir setting (bin/forma-state) when it
+    names a path (a leading ~ expands), else ~/Forma/runs.
+    Read straight from the store here: load_settings above
+    keeps only the chat keys."""
+    raw = ""
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-state"), "get"],
+            capture_output=True, text=True, timeout=10)
+        store = json.loads(out.stdout)
+        if isinstance(store, dict):
+            raw = str(store.get("runsDir") or "").strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raw = ""
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    return os.path.join(os.path.expanduser("~"), "Forma", "runs")
 
 
 # ------------------------------------------------------------ infomarchy

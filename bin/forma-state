@@ -51,6 +51,18 @@
 #   lastVerdict     string <=400 chars, default "" — the most
 #                   recent verdict: line this panel produced
 #                   (plugin update apply), for ST5.
+#   runsDir         string <=400 chars, default "" — the
+#                   RUNS FOLDER: where every run's artifacts
+#                   and receipt land (the operator's work
+#                   product, in a folder they can open — not
+#                   the state dir's plumbing). "" means the
+#                   built-in default ~/Forma/runs. Consumers
+#                   (bin/forma-run, bin/forma-blender,
+#                   bin/forma-chat, bin/forma-probe) resolve
+#                   the same way: a stored path (a leading ~
+#                   expands) when set, else ~/Forma/runs.
+#                   Changing it moves where SUBSEQUENT runs
+#                   land; existing runs are never moved.
 #
 # Corrupt-file discipline: a state file that does not parse is
 # reported on stderr and PRESERVED (renamed aside), never
@@ -63,7 +75,7 @@
 state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
 state_file="$state_dir/ui-state.json"
 
-defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8, "previewAutoOpen": true, "activeTab": "server", "updateState": "unchecked", "updateReason": "", "lastVerdict": ""}'
+defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8, "previewAutoOpen": true, "activeTab": "server", "updateState": "unchecked", "updateReason": "", "lastVerdict": "", "runsDir": ""}'
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "forma-state: jq not found on PATH" >&2
@@ -150,12 +162,12 @@ case "${1:-}" in
         esac
         jqarg=(--arg v "$value")
         ;;
-      updateReason|lastVerdict)
+      updateReason|lastVerdict|runsDir)
         if (( ${#value} > 400 )); then value="${value:0:400}"; fi
         jqarg=(--arg v "$value")
         ;;
       *)
-        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth | previewAutoOpen | activeTab | updateState | updateReason | lastVerdict)" >&2
+        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth | previewAutoOpen | activeTab | updateState | updateReason | lastVerdict | runsDir)" >&2
         exit 2
         ;;
     esac

@@ -46,6 +46,11 @@
 #     driver, and never asks forma to use a GPU it does not
 #     need.
 #   - settings: this panel's own state (bin/forma-state get).
+#   - output: the RUNS FOLDER (the output root) — the
+#     runsDir setting resolved (a stored path, else
+#     ~/Forma/runs) plus whether a run could write there.
+#     Runs, their receipts and the footprint's runs entry
+#     all read from the root, never the state dir.
 #   - plugin / footprint / records / verdicts: the State tab's
 #     raw material (SOM-DOC-11039, ST1/ST3/ST4/ST5) — this
 #     panel's own manifest version, its state dir's footprint,
@@ -309,6 +314,32 @@ tess_state=false; [[ -d $tessera_state ]] && tess_state=true
 # --- settings ------------------------------------------------
 settings="$("$here/forma-state" get 2>/dev/null || echo 'null')"
 
+# --- the runs folder (the output root) ------------------------
+# The operator's work product lives OUTSIDE the state dir:
+# the runsDir setting when it names a path (a leading ~
+# expands), else ~/Forma/runs — the same rule bin/forma-run's
+# output_root carries. The probe reports the root and
+# whether a run could write there; a probe is a read, so it
+# never creates the folder: a missing root grades writable
+# when its nearest existing ancestor is (a run creates the
+# folder on its way in).
+output_root="$(printf '%s' "$settings" | jq -r '.runsDir // ""' 2>/dev/null)"
+case "$output_root" in
+  "~") output_root="$HOME" ;;
+  "~/"*) output_root="$HOME/${output_root#\~/}" ;;
+esac
+[[ -n $output_root ]] || output_root="$HOME/Forma/runs"
+output_writable=false
+if [[ -d $output_root ]]; then
+  [[ -w $output_root ]] && output_writable=true
+elif [[ ! -e $output_root ]]; then
+  probe_ancestor="$output_root"
+  while [[ ! -e $probe_ancestor && $probe_ancestor == */* ]]; do
+    probe_ancestor="${probe_ancestor%/*}"
+  done
+  [[ -d $probe_ancestor && -w $probe_ancestor ]] && output_writable=true
+fi
+
 # --- plugin identity (State tab ST1, SOM-DOC-11039) ----------
 # This panel's own manifest, read from the tree the probe
 # lives in — the installed version is a byte fact, not a claim.
@@ -334,7 +365,7 @@ fp_kernel_receipt="$(size_of "$kernel_receipt")"
 fp_kernel_marker="$(size_of "$kernel_marker")"
 fp_kernel_failure="$(size_of "$kernel_failure_rec")"
 fp_kernel_src="$(size_of "$state_dir/kernel-src")"
-fp_runs="$(size_of "$state_dir/runs")"
+fp_runs="$(size_of "$output_root")"
 fp_thread="$(size_of "$state_dir/chat-thread.jsonl")"
 fp_backups="$(size_of "$state_dir/backups")"
 fp_uistate="$(size_of "$state_dir/ui-state.json")"
@@ -347,8 +378,8 @@ if [[ -f $state_dir/chat-thread.jsonl ]]; then
   thread_count="$(wc -l < "$state_dir/chat-thread.jsonl" | tr -d ' ')"
 fi
 receipt_count=0
-if [[ -d $state_dir/runs ]]; then
-  receipt_count="$(find "$state_dir/runs" -maxdepth 1 -name '*.receipt.json' 2>/dev/null | wc -l | tr -d ' ')"
+if [[ -d $output_root ]]; then
+  receipt_count="$(find "$output_root" -maxdepth 1 -name '*.receipt.json' 2>/dev/null | wc -l | tr -d ' ')"
 fi
 
 # --- last verdicts (ST5) ---------------------------------------
@@ -383,11 +414,11 @@ elif [[ $kernel_state == "failed" ]]; then
   kerr_plain="$(printf '%s' "$kernel_error" | jq -r '. // "no error recorded"')"
   add_verdict "kernel lane install: FAILED — $kerr_plain"
 fi
-if [[ -d $state_dir/runs ]]; then
+if [[ -d $output_root ]]; then
   while IFS= read -r rf; do
     line="$(jq -r '"run \(.subcommand // "?"): \(if .ok then "ok (\(.ms // 0) ms)" else "FAILED — \(.error // "forma run failed")" end)"' "$rf" 2>/dev/null || echo '')"
     [[ -n $line ]] && add_verdict "$line"
-  done < <(ls -t "$state_dir"/runs/*.receipt.json 2>/dev/null | head -n 3)
+  done < <(ls -t "$output_root"/*.receipt.json 2>/dev/null | head -n 3)
 fi
 
 # --- the runs as data (widgets, v0.4.10) -----------------------
@@ -494,6 +525,8 @@ jq -n \
   --argjson tessPlugin "$tess_plugin" \
   --argjson tessState "$tess_state" \
   --argjson settings "$settings" \
+  --arg outputRoot "$output_root" \
+  --argjson outputWritable "$output_writable" \
   --argjson pluginId "$plugin_id" \
   --argjson pluginVersion "$plugin_version" \
   --arg stateDir "$state_dir" \
@@ -556,6 +589,7 @@ jq -n \
                         state: $tessState}},
     formaGpuNeed: "none",
     settings: $settings,
+    output: {root: $outputRoot, writable: $outputWritable},
     plugin: {id: $pluginId, version: $pluginVersion},
     footprint: {stateDir: $stateDir, totalBytes: $fpTotal,
                 entries: {installReceipt: $fpReceipt, runs: $fpRuns,

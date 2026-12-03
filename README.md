@@ -39,8 +39,9 @@ headless-Blender stack.
 - **Runs scripts.** Forma's core is a one-shot CLI, so the
   panel is a launcher: paste a Forma-Pipe script, run Eval
   (.glb + JSON spatial diff), Render (.png) or Draw (.svg).
-  The script and its artifacts are kept together in the state
-  dir's `runs/` folder, and every run reports a typed result —
+  The script and its artifacts are kept together in the
+  runs folder (`~/Forma/runs` by default — the Runs folder
+  setting on the Server tab moves it), and every run reports a typed result —
   a failure shows its exit code and stderr, never silence.
 - **Sees the run — inline, then in a preview window.** A
   finished run's render shows in the Script tab under its
@@ -161,21 +162,25 @@ headless-Blender stack.
 
 Server port (default 8791, clear of the Tessera server's 8080),
 server workers, strict-by-default for runs, render size,
-autostart-server, expanded window — all changed in the panel
+autostart-server, expanded window, and the runs folder —
+all changed in the panel
 and persisted by the panel itself (`bin/forma-state`). No file
 editing, ever.
 
 ## Layout
 
-State lives in `~/.local/state/omarchy/forma/`: the pinned
+Machine state lives in `~/.local/state/omarchy/forma/`: the pinned
 checkout (`src/`), the built binaries (`bin/`), the install
 receipt (`install.json`), panel settings (`ui-state.json`),
-the server pidfile/log, run records (`runs/`), and the
+the server pidfile/log, and the
 kernel lane's own pieces — the bridge crate's build tree
 (`kernel-src/`), its binary (`bin/forma-og-bridge`), its
-install receipt (`kernel-install.json`), and each compared
-run's kernel GLB (`runs/<stamp>.kernel.glb`). The Blender
-lane's renders land beside their GLB (`runs/<stamp>.png`,
+install receipt (`kernel-install.json`). Run records — the
+operator's work product — live in the runs folder instead:
+`~/Forma/runs` by default (the Runs folder setting moves
+it), holding each run's script, artifacts and receipt,
+each compared run's kernel GLB (`<stamp>.kernel.glb`), and
+the Blender lane's renders beside their GLB (`<stamp>.png`,
 or the `--out` path).
 
 ## Verbs (bin/)

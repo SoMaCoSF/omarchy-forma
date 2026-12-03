@@ -187,6 +187,20 @@ Item {
     && settings.updateReason ? String(settings.updateReason) : ""
   readonly property string cfgLastVerdict: settings
     && settings.lastVerdict ? String(settings.lastVerdict) : ""
+  readonly property string cfgRunsDir: settings
+    && settings.runsDir ? String(settings.runsDir) : ""
+
+  // The runs folder (the probe's output block): the runsDir
+  // setting resolved — a stored path, else ~/Forma/runs —
+  // and whether a run could write there. Every run artifact
+  // and receipt lands at this root; the panel's Runs folder
+  // setting displays it and the State tab reports it.
+  readonly property var output: status && status.output
+    ? status.output : null
+  readonly property string outputRoot: output && output.root
+    ? String(output.root) : ""
+  readonly property bool outputWritable: !!(output
+    && output.writable)
 
   readonly property var plugin: status && status.plugin ? status.plugin : null
   readonly property string pluginId: plugin && plugin.id

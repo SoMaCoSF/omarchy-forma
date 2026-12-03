@@ -4,8 +4,11 @@
 #
 # The lane (blender-lane/README.md): the GLB comes from a
 # fresh eval (via the sibling bin/forma-run, so the run and
-# its receipt land in runs/ exactly as any panel run), from
-# --glb PATH, or — with neither — from the newest run's GLB.
+# its receipt land in the runs folder exactly as any panel
+# run), from --glb PATH, or — with neither — from the newest
+# run's GLB in the runs folder (the panel's runsDir setting,
+# else ~/Forma/runs — bin/forma-run's output_root rule, read
+# here through the same bin/forma-state store).
 # Blender runs the shipped scene asset
 # (blender-lane/forma_blender_assemble.py): import, frame,
 # render one PNG, and print its ASSEMBLED line — Blender's
@@ -66,8 +69,24 @@ def state_dir():
             "omarchy", "forma"))
 
 
+def load_settings():
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-state"), "get"],
+            capture_output=True, text=True, timeout=10)
+        return json.loads(out.stdout) or {}
+    except Exception:
+        return {}
+
+
 def runs_dir():
-    return os.path.join(state_dir(), "runs")
+    """The runs folder: bin/forma-run's output_root rule —
+    the panel's runsDir setting when it names a path (a
+    leading ~ expands), else ~/Forma/runs."""
+    raw = str(load_settings().get("runsDir") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    return os.path.join(os.path.expanduser("~"), "Forma", "runs")
 
 
 def blender_bin():
@@ -89,14 +108,14 @@ def newest_glb():
 
 
 def receipt_for(glb_path):
-    """The persisted run receipt beside a runs/ GLB, or None.
-    Run artifacts share the run's stamp: <stamp>.glb pairs
-    with <stamp>.receipt.json."""
-    if os.path.dirname(os.path.abspath(glb_path)) != \
-            os.path.abspath(runs_dir()):
-        return None
+    """The persisted run receipt beside a run GLB, or None.
+    Run artifacts share the run's stamp and its folder:
+    <stamp>.glb pairs with <stamp>.receipt.json beside it —
+    in the runs folder for a run's GLB, wherever an explicit
+    --glb keeps its own receipt."""
     stamp = os.path.basename(glb_path)[:-len(".glb")]
-    path = os.path.join(runs_dir(), f"{stamp}.receipt.json")
+    path = os.path.join(os.path.dirname(os.path.abspath(glb_path)),
+                        f"{stamp}.receipt.json")
     return path if os.path.isfile(path) else None
 
 
@@ -265,9 +284,9 @@ def main(argv):
         if glb_path is None:
             print(json.dumps({
                 "ok": False,
-                "error": "no GLB to assemble — no run in "
-                         f"{runs_dir()} yet; pass --script, "
-                         "--script-file, or --glb"}))
+                "error": "no GLB to assemble — no run in the "
+                         f"runs folder {runs_dir()} yet; pass "
+                         "--script, --script-file, or --glb"}))
             return 0
     if not os.path.isfile(glb_path):
         print(json.dumps({"ok": False,

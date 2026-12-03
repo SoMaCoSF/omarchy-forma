@@ -5,9 +5,9 @@
 #
 # forma's core is a one-shot CLI, so a run is a verb, not a
 # service: the script goes in (stdin, or --script-file), the
-# artifact comes out under the state dir's runs/ folder (which
-# is also the run record — the script is kept beside its
-# outputs), and the envelope says exactly what happened:
+# artifact comes out under the RUNS FOLDER (which is also the
+# run record — the script is kept beside its outputs), and
+# the envelope says exactly what happened:
 #   {"ok": true, "subcommand": "eval", "exit": 0, "ms": 17,
 #    "script": ".../runs/20261202-....forma",
 #    "stdout": "...", "stderr": "",
@@ -17,11 +17,22 @@
 # never a silent empty result.
 #
 # Every completed run also persists its envelope as a receipt
-# (runs/<stamp>.receipt.json, SOM-DOC-11018): runs/ is the run
-# record, and the chat surface's context adapter reads the
-# latest receipts from there — the measured verdict of a run
-# (watertight / genus / volume / bbox, as forma's --json output
-# carries them) is a receipt, not a recollection.
+# (<runs folder>/<stamp>.receipt.json, SOM-DOC-11018): the
+# runs folder is the run record, and the chat surface's
+# context adapter reads the latest receipts from there — the
+# measured verdict of a run (watertight / genus / volume /
+# bbox, as forma's --json output carries them) is a receipt,
+# not a recollection.
+#
+# The runs folder is the operator's work product, so it does
+# NOT live in the state dir's plumbing: it is the panel's
+# runsDir setting (bin/forma-state) — a stored path when set,
+# else ~/Forma/runs, a visible folder in the home dir. Every
+# consumer resolves it the same way (output_root below;
+# forma-blender / forma-chat / forma-probe carry the same
+# rule). A runs folder that cannot be written REFUSES the
+# run before the act, naming the folder — never a silent
+# fallback to the state dir.
 #
 # Strict mode and render size come from the panel's own
 # settings (bin/forma-state); --strict / --no-strict on this
@@ -71,6 +82,49 @@ def load_settings():
         return json.loads(out.stdout) or {}
     except Exception:
         return {}
+
+
+def output_root(settings=None):
+    """The runs folder: the panel's runsDir setting when it
+    names a path (a leading ~ expands), else the built-in
+    default ~/Forma/runs. One rule for every consumer —
+    forma-blender, forma-chat and forma-probe resolve it the
+    same way, all reading the setting through bin/forma-state."""
+    raw = ""
+    if settings:
+        raw = str(settings.get("runsDir") or "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    return os.path.join(os.path.expanduser("~"), "Forma", "runs")
+
+
+def output_root_error(root):
+    """None when a run may write into root, else the refusal
+    reason. Creates the folder when it can — a run's first
+    act is allowed to bring its folder into being; a folder
+    that exists but refuses writes, or cannot be created, is
+    a named refusal BEFORE the act, never a fallback."""
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError as e:
+        return (f"the runs folder {root} cannot be created "
+                f"({e.strerror or e}) — runs land there under "
+                "the panel's Runs folder setting (bin/forma-"
+                "state runsDir); fix the folder or change the "
+                "setting in the panel, then run again")
+    if not os.path.isdir(root):
+        return (f"the runs folder {root} is not a folder — "
+                "runs land there under the panel's Runs folder "
+                "setting (bin/forma-state runsDir); fix the "
+                "folder or change the setting in the panel, "
+                "then run again")
+    if not os.access(root, os.W_OK):
+        return (f"the runs folder {root} is not writable — "
+                "runs land there under the panel's Runs "
+                "folder setting (bin/forma-state runsDir); "
+                "fix the folder or change the setting in the "
+                "panel, then run again")
+    return None
 
 
 # ----------------------------------------------------------------
@@ -469,8 +523,11 @@ def run(subcommand, script_text, strict=None, script_file=None,
         strict = bool(settings.get("strictDefault", True))
     render_size = int(settings.get("renderSize", 512))
 
-    runs = os.path.join(state_dir(), "runs")
-    os.makedirs(runs, exist_ok=True)
+    runs = output_root(settings)
+    refusal = output_root_error(runs)
+    if refusal:
+        return {"ok": False, "subcommand": subcommand,
+                "error": refusal, "runsDir": runs}
     stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
     if script_file:
         script_path = script_file
@@ -507,7 +564,7 @@ def run(subcommand, script_text, strict=None, script_file=None,
         envelope = {"ok": False, "subcommand": subcommand,
                     "error": f"forma {subcommand} exceeded {TIMEOUT_SEC}s "
                              "and was stopped",
-                    "script": script_path}
+                    "script": script_path, "runsDir": runs}
         receipt = write_receipt(runs, stamp, envelope)
         if receipt:
             envelope["receipt"] = receipt
@@ -526,6 +583,7 @@ def run(subcommand, script_text, strict=None, script_file=None,
         "exit": exit_code,
         "ms": ms,
         "script": script_path,
+        "runsDir": runs,
         "stdout": stdout[-TAIL:],
         "stderr": stderr[-TAIL:],
         "outputs": outputs,

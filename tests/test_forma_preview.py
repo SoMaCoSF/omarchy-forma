@@ -88,13 +88,20 @@ class RunMeasuresTests(EnvCase):
         self._old_state = os.environ.get("FORMA_STATE_DIR")
         self._old_argv_log = os.environ.get("FORMA_FAKE_ARGV_LOG")
         self._old_obs = os.environ.get("FORMA_FAKE_OBSERVATION")
+        self._old_home = os.environ.get("HOME")
         os.environ["FORMA_STATE_DIR"] = self.state_dir
         os.environ["FORMA_FAKE_ARGV_LOG"] = self.argv_log
+        # v0.5.7: runs land in the runs folder (~/Forma/runs
+        # by default), so a run driven under the real HOME
+        # writes the operator's real folder — isolate HOME
+        # into the fixture root like the state dir.
+        os.environ["HOME"] = self.tmp.name
 
     def tearDown(self):
         for key, old in (("FORMA_STATE_DIR", self._old_state),
                          ("FORMA_FAKE_ARGV_LOG", self._old_argv_log),
-                         ("FORMA_FAKE_OBSERVATION", self._old_obs)):
+                         ("FORMA_FAKE_OBSERVATION", self._old_obs),
+                         ("HOME", self._old_home)):
             if old is None:
                 os.environ.pop(key, None)
             else:

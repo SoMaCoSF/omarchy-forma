@@ -703,6 +703,13 @@ class RunTests(EnvCase):
         self._old_argv_log = os.environ.get("FORMA_FAKE_ARGV_LOG")
         os.environ["FORMA_STATE_DIR"] = self.state_dir
         os.environ["FORMA_FAKE_ARGV_LOG"] = self.argv_log
+        # Runs land in the runs folder (the runsDir setting,
+        # ~/Forma/runs by default): point the setting at a
+        # fixture folder so no test run writes the real home.
+        self.runs_out = os.path.join(
+            os.path.dirname(self.state_dir), "runs-out")
+        out = self.state("set", "runsDir", self.runs_out)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def tearDown(self):
         if self._old_state is None:

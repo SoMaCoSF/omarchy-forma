@@ -179,6 +179,16 @@ class ChatEnvCase(unittest.TestCase):
             "TESSERA_HOME": os.path.join(root, "no-tessera"),
             "PATH": self.toolbin + os.pathsep + os.environ["PATH"],
         })
+        # Runs land in the runs folder (the runsDir setting,
+        # ~/Forma/runs by default): seat the setting on a
+        # fixture folder for every chat case, so no test run
+        # writes — or reads — the real home's runs folder.
+        self.runs_out = os.path.join(root, "runs-out")
+        out = subprocess.run(
+            [os.path.join(BIN, "forma-state"), "set", "runsDir",
+             self.runs_out], env=self.env, capture_output=True,
+            text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -240,16 +250,22 @@ class ContextTests(ChatEnvCase):
         self.install_ok()
         # Sentinels in state the adapter must NOT emit: an extra
         # field in the install receipt and an extra key in the
-        # panel's settings file.
+        # panel's settings file. The settings plant MERGES: the
+        # base case's runsDir seating already lives in this
+        # file, and the plant's point is the extra key, not a
+        # wholesale replace.
         receipt_path = os.path.join(self.state_dir, "install.json")
         receipt = json.loads(open(receipt_path).read())
         receipt["sentinelNote"] = "SENTINEL-INSTALL-XYZ"
         with open(receipt_path, "w") as fh:
             json.dump(receipt, fh)
         os.makedirs(self.state_dir, exist_ok=True)
-        with open(os.path.join(self.state_dir, "ui-state.json"),
-                  "w") as fh:
-            json.dump({"sentinel": "SENTINEL-STATE-XYZ"}, fh)
+        ui_path = os.path.join(self.state_dir, "ui-state.json")
+        ui = json.loads(open(ui_path).read()) \
+            if os.path.isfile(ui_path) else {}
+        ui["sentinel"] = "SENTINEL-STATE-XYZ"
+        with open(ui_path, "w") as fh:
+            json.dump(ui, fh)
 
     def run_eval(self, script="box(1, 1, 1)"):
         out = self.sh(os.path.join(BIN, "forma-run"), "eval",
@@ -297,6 +313,12 @@ class ContextTests(ChatEnvCase):
         with tempfile.TemporaryDirectory() as root:
             env = dict(self.env)
             env["FORMA_STATE_DIR"] = os.path.join(root, "empty")
+            # The fresh state dir carries no runsDir setting,
+            # so the adapter resolves the default root under
+            # HOME: point HOME at the empty root too, so the
+            # fresh state's "no runs yet" is read against a
+            # folder that is actually fresh.
+            env["HOME"] = root
             out = self.sh(os.path.join(BIN, "forma-chat"),
                           "context", env=env)
             result = json.loads(out.stdout)

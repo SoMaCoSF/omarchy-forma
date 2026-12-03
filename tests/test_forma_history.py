@@ -62,6 +62,12 @@ class HistoryVerbTests(unittest.TestCase):
         os.makedirs(self.runs)
         self.env = dict(os.environ)
         self.env["FORMA_STATE_DIR"] = self.state
+        # v0.5.7: the verb reads every runs root (the
+        # output root included), so the fixture HOME is
+        # isolated too — an unisolated HOME lets the
+        # operator's real ~/Forma/runs into the rows.
+        self.env["HOME"] = os.path.join(self.tmp.name, "home")
+        os.makedirs(self.env["HOME"])
 
     def tearDown(self):
         self.tmp.cleanup()

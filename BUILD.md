@@ -1471,248 +1471,147 @@ unloadable render names its file, the list renders
 three rows newest-first with the failed run's row
 carrying its script summary. QML rendering on the
 founder's box stays UNVERIFIED, as every wave.
+## The runs folder — v0.5.7 (2026-12-03)
 
-## The run preview window — v0.5.2 (2026-12-03)
+Runs were buried in plumbing (founder, 2026-12-03 ~05:25
+PT: the pipeline worked, he found the folder, "BUT ITS
+.local... blah blah"). A run's script, GLB, render PNG,
+draw SVG, kernel GLB and receipt are the operator's work
+product; they now land in a user-facing RUNS FOLDER.
 
-Panel-details item 1 (founder, 2026-12-03 ~05:25 PT: "we
-need to update the panel for a lot of details — auto open
-in preview window — etc."). Until this version a finished
-run's render existed in exactly one seat: the Script tab's
-SEE block, in the tab, at the tab's size — the operator
-still had to go and look at the panel to see the model.
-Now the run comes to the operator.
-
-- A second FloatingWindow owned by the panel (not a tab
-  swap — the operator keeps their place): the run's render
-  large, the verdict line, the script that made it, the
-  artifact names, and two acts — Open runs folder (xdg-open
-  on the artifacts' own directory, read from the envelope's
-  paths) and Close (Esc too). It opens on completion of a
-  run the operator triggered from this panel:
-  finishRunPreview is called ONLY from runProcess's three
-  terminal branches, so probe/check refreshes and other
-  background acts can never pop it. A failed or unreadable
-  run still builds its state — verdict plus the named
-  no-image state — never a blank frame.
-- One state, two seats: finishRunPreview builds the
-  preview state from the same envelope finishRunImage
-  reads, so window and tab cannot disagree about a run.
-  The image is the envelope's named file only — render,
-  else draw, else an assembly's png (the Blender tie-in's
-  shape, whose counts the verdict line also carries when
-  present) — with the SEE block's cache discipline (per-run
-  nonce in the source, cache: false).
-- The verdict line's measures are the envelope's own:
-  bin/forma-run now names the run's measures at the top
-  level (volume / watertight / verts / faces, parsed from
-  the run's stdout by the same parser the kernel lane
-  grades against; present only when the stdout carried
-  them — an eval's --json Observation does), so the
-  persisted receipt carries them and no consumer
-  reconstructs numbers from the raw stdout tail. The
-  panel's fallback is the kernel block's forma measures;
-  a run with neither shows its head line and artifacts.
-- The setting is forma-state's previewAutoOpen (bool,
-  default true), seated as the Preview checkbox beside the
-  other Server settings: "Preview: auto-open on run". Off
-  leaves the render in the Script tab only (v0.4.5
-  behavior); the state is still built, and the Preview
-  press beside the SEE block opens the window for the
-  latest run on demand.
-- The panel keeps its own record of the window's openness
-  (root.previewOpen, set by the open acts, cleared by the
-  window's visible change however the shell closed it).
-  Rig seam, named: the qml-rig's FloatingWindow stub is a
-  real QtQuick Window whose visible property does not flip
-  under the offscreen platform (proven by direct
-  setProperty), so tests/qml_preview_check.py grades the
-  panel-side record plus the window's full content state;
-  the window's actual appearance is the real shell's
-  behavior — QML rendering UNVERIFIED until the founder's
-  box, as every wave before.
-- Fixtures: tests/test_forma_preview.py — the setting's
-  default/round-trip/refusal, forma-run's measures field
-  (an Observation-shaped fake eval; absent, never invented,
-  when the stdout carries none), structural pins on the
-  wiring, and four rig scenarios (image at Ready with the
-  verdict matching the receipt; no-image named state with
-  the verdict intact; setting-off suppression + demand
-  open; close + demand reopen). The fake-forma fixture
-  gains an opt-in Observation stdout (FORMA_FAKE_OBSERVATION,
-  default off — no existing fixture changes shape).
-
-## Run history with rerun — v0.5.3 (2026-12-03)
-
-Panel-details item 2 (founder, 2026-12-03 ~05:28 PT).
-The runs folder has always kept every run's receipt;
-until this version the panel showed only the latest.
-The history was on disk and unreachable from the
-surface that made it.
-
-- bin/forma-history (new, read-only): reduces the runs
-  root's persisted receipts — resolved exactly as
-  bin/forma-run resolves the root — to rows {stamp, at,
-  subcommand, ok, ms, verdict, script, image, kernel,
-  receipt}, newest first, bounded (default 20). The
-  verdict line is the preview's composition from the
-  envelope's own fields (head + measures + kernel
-  verdict). The script is read back from the file the
-  receipt names (bounded); a run whose script file is
-  gone keeps its row with script null — its verdict is
-  still history; it simply cannot rerun. A receipt that
-  does not parse is counted in "unreadable" and skipped,
-  never dressed as a run; an absent runs root is an
-  empty history, not an error.
-- The Script tab's Previous runs section lists the rows
-  (time + verdict in mono, the script's first line
-  beneath), refreshes on panel open, after every run the
-  panel finishes, and on its own Refresh press; the
-  empty state is named ("no previous runs yet — ...").
-- Rerun: the press puts the row's stored script in the
-  editor (the operator sees exactly what is about to
-  run) and executes it through the panel's own runForma
-  with the row's subcommand and kernel flag — the rerun
-  reproduces the original act as a NEW run: new stamp,
-  new receipt, new artifacts; the listed run's files are
-  never touched (augment-only). The finished rerun rides
-  runProcess's terminal branches, so the SEE block, the
-  preview window (auto-open setting included), and the
-  history list all treat it as any operator-triggered
-  run. The press is disabled while a run is in flight or
-  when the row has no script.
-- Fixtures: tests/test_forma_history.py — the verb
-  against planted receipts (order, verdict composition,
-  kernel flag, failed runs, missing script, unreadable
-  counting, empty/absent root, limit), structural pins,
-  and the H2 actuation proof through the shared harness
-  kit: stub forma-history + stub forma-run in a fixture
-  tree, loadHistory() + rerunRun() driven on the real
-  Panel.qml's root, the stub verb's argv asserted on
-  disk with the stored script inside it; a scriptless
-  row actuates nothing.
-
-## The visual pass — v0.5.4 (2026-12-03)
-
-Panel-details item 3 (founder, 2026-12-03 ~05:28 PT:
-"we can make the panel a lot prettier"). LCARS-HEX
-grammar under the standing visual law, LOOKS ONLY:
-no control, binding, or behavior changed — the suite
-pins the panel's function and Process inventories
-identical to the pre-paint bytes (tests/
-test_forma_visual.py), and the whole fleet suite
-re-ran green on the painted tree.
-
-- One shared hex mark (component HexMark, a drawn
-  hexagon): seated beside every tab on the rail and in
-  every section label. Gold #C9A227 ONLY where gold is
-  lawful — the active tab's seat (selected) and the
-  header hex (live, pre-existing); section labels are
-  matte by construction (active: false). The pass added
-  no other gold site; the suite counts the literal's
-  occurrences (the fourth is the chat proposal's
-  pending marker — in-flight gold, pre-existing, the
-  chat crew's).
-- Every section (18 GroupBoxes) carries a subdued dark
-  matte surface (#12181d, border #2a3238) under a
-  hex-headed label; the GroupBox title properties stay
-  — the label is their painted form.
-- Mono for data: the run output and the preview
-  verdict join the script editor, the artifacts, and
-  the history rows in monospace; prose stays
-  proportional.
-- Evidence: rig renders of every tab + the preview
-  window, before (v0.5.3 bytes) and after, produced by
-  tests/qml_tab_render.py against a fixture install +
-  receipts and READ before shipping — every tab
-  renders the same content and controls with the motif
-  carried; no tab renders worse. Archived at
-  qml-rig/renders/forma-0.5.3-before-*.png and
-  forma-0.5.4-after-*.png. The rig's stub Controls
-  chrome (light buttons) is the rig's theme, not the
-  panel's paint; the shell's real rendering stays
-  UNVERIFIED until the founder's box, as every wave.
-
-## The token meter — v0.5.6 (2026-12-03)
-
-Founder, 2026-12-03 ~06:11 PT: "can it calc the token
-size in real time in a widget and show it". The window
-arithmetic the ask already does (v0.4.6/v0.4.10) becomes
-visible BEFORE the send, in the panel and as a widget —
-computed by the same code, never a second estimator.
-Version note: 0.5.5 is held by the runs-folder crew's
-unpushed build (per the 8744015 landing note), so the
-meter ships as 0.5.6, on top of that crew's Infomarchy
-phase-4 commit — whose window-pressure projection reads
-the same budget this section's estimate verb prices.
-
-- ONE ARITHMETIC. bin/forma-chat's inline budget block
-  is extracted into compute_budget(messages, capacity,
-  setting) -> (budget, overflow); verb_ask and the new
-  estimate verb both call it. forma-chat estimate
-  [--script TEXT] [--port N] [draft...] assembles the
-  messages an ask WOULD send (the panel's script, the
-  thread at the standing history depth, the draft as
-  the ask — empty prices the surface as it stands) and
-  prints one JSON object: {surface, promptEstimate,
-  threadEstimate, capacity, effective, setting,
-  headroom, overflow, floor, margin, model, port,
-  answering}. The lane is read lightly — health + the
-  model card, GETs only; the talk check is a send and
-  stays the ask's. A lane that cannot be read, or a
-  card stating no window, yields capacity null: the
-  unknown is reported as null, never invented.
-- THE METER. A mono caption directly under the Chat
-  tab's ask row (objectName chatMeter), fed by
-  estimateProcess running the estimate verb: "token
-  meter: prompt ~N of M window · ~K left for the
-  answer". It reprices on the draft's text-changed
-  signal (350 ms debounce), on script edits, on the
-  settings spinboxes, on probe landings (the probe's
-  20 s cadence is the standing refresh), on open, and
-  after each completed ask. The estimate runs only
-  once a probe has landed — no landed verdict, no
-  price; the landing itself schedules the first one.
-  (That gate is also what keeps the panel from calling
-  forma-chat autonomously in a probe-less fixture,
-  which the Assemble actuation proof's negative
-  control measures.) Overflow — the pre-send
-  refusal, made visible early — states itself in words
-  with the ask's own numbers and paints in the chat's
-  existing failure red #c0392b (no new gold; the gold
-  count stays 4). A landed estimate that no longer
-  describes the draft reads "· remeasuring…". A down
-  lane outranks the numbers: the meter names the lane
-  state and shows none.
-- THE WIDGET. bin/forma-probe gains the additive
-  tokenPressure block {promptEstimate, capacity,
-  headroom} — forma-chat estimate with no draft,
-  reduced; nulls ride through honestly, and any
-  failure of the read leaves the whole block null.
-  The registration declares token-pressure (count,
-  verb:somacomarchy.forma/forma-probe:tokenPressure.headroom):
-  the headroom is the pressure's bottom line, and with
-  no stated window the count reading grades unknown —
-  the named unknown, not a number.
-- Fixtures: tests/test_forma_chat.py
-  EstimateAgreementTests (the estimate's numbers equal
-  the ask's recorded budget EXACTLY for identical
-  inputs, and the estimate sends nothing — zero POSTs,
-  not even the talk check; draft growth and thread
-  growth both move the estimate),
-  EstimateOverflowTests (overflow stated pre-send with
-  the ask's numbers on the 768 window),
-  EstimateUnknownTests (lane down -> capacity null),
-  EstimateNoCapacityTests (card without a window ->
-  null, setting whole); tests/test_forma_widgets.py
-  TestProbeTokenPressure (the block, no-lane and
-  stated-window) + the declaration/resolution rows
-  (no-lane resolves token-pressure to the unknown
-  reading); tests/test_forma_meter.py structural pins
-  + tests/qml_meter_check.py rig scenarios (standing
-  numbers + the draft reprice through the field's own
-  signal, overflow face + red, no-capacity wording,
-  lane-down naming with no numbers). The visual pass's
-  behavior inventory (tests/test_forma_visual.py) is
-  re-pinned at this landing: +4 meter functions,
-  +estimateProcess — a behavior addition, stated as
-  one, not smuggled under the paint's pin.
+- The setting: `runsDir` in bin/forma-state (string,
+  default "" = unset). Resolution is one rule in every
+  consumer — bin/forma-run's `output_root`, carried
+  identically by bin/forma-blender, bin/forma-chat and
+  bin/forma-probe: a stored path when set (a leading ~
+  expands), else ~/Forma/runs. The CLI lanes compose
+  forma's own verbs, so they inherit the rule.
+- bin/forma-run writes the whole run — script, outputs,
+  kernel GLB, receipt — into the root and names it in the
+  envelope's `runsDir` field; every path the receipt
+  carries points at the root, never the state dir.
+  bin/forma-blender resolves the newest GLB and pairs a
+  GLB's receipt beside the GLB itself; bin/forma-chat's
+  context adapter reads the latest receipts and the
+  newest run's script from the root.
+- The panel: the Server tab's Settings gain a Runs
+  folder field (a TextField persisted through
+  bin/forma-state, showing the probe-resolved effective
+  path); the Script tab's caption and the State tab name
+  the root. Changing the setting redirects SUBSEQUENT
+  runs only — existing runs are never moved or rewritten
+  (augment-only).
+- The panel answers "where did it go" on its own face
+  (founder follow-up, 2026-12-03 ~05:45 PT — the update
+  had to be visible, not just true): the Script tab
+  states the resolved runs root beside the run controls;
+  every completed run's block names the folder its
+  envelope reported ("this run landed in: …", from the
+  envelope's runsDir field, never reconstructed) with an
+  Open runs folder act (xdg-open on the output root —
+  the last run's folder, else the probe's root; never
+  the state dir); and the State tab's footprint separates
+  the two — "Runs folder (your work product)" with its
+  size and receipt count, "State dir (machine records)"
+  with its own total, never summed (the probe's
+  totalBytes measures the state dir alone; a fixture
+  proves a run landing in the root does not move it).
+- Writer audit, lane by lane (every writer of
+  run-shaped artifacts, against the output root):
+  forma-run (script, GLB/PNG/SVG, kernel GLB, receipt)
+  — writes the root. The kernel bridge — writes its GLB
+  only to the recipe path forma-run hands it, inside
+  the root. forma-blender — a fresh eval rides
+  forma-run; its render lands beside the GLB it
+  assembled (the root for a run's GLB; an explicit --glb
+  outside the root keeps its render beside the operator's
+  own file, by the lane's standing --out rule).
+  forma-chat's run tap and the panel's run buttons —
+  execute through forma-run. The fleet CLI's --blender /
+  --geometry lanes — compose forma-run / forma-blender.
+  forma-server (the upstream HTTP worker) — this plugin
+  writes no run artifacts on that lane; bin/forma-server-
+  ctl writes only its pidfile and log, machine records
+  in the state dir. Panel update snapshots (backups/)
+  are panel records, not run artifacts, and stay in the
+  state dir. No lane still writes run artifacts into
+  the state dir.
+- Refusal, not fallback: a root that cannot be created
+  or written refuses the run BEFORE forma is invoked,
+  with the folder and the setting named — proven by the
+  argv log standing unchanged across the refused act.
+  bin/forma-probe reports the root as `output {root,
+  writable}` (a missing root grades writable when its
+  nearest existing ancestor is; the probe creates
+  nothing), and its footprint runs entry, receipt count
+  and latest-run verdicts all read from the root.
+- What stayed in the state dir: the install/kernel
+  marker + failure + receipt files, ui-state, the chat
+  thread log, lane state — machine records.
+- Named seam, kept deliberately: the widget lane's
+  latestRun / recentRuns (v0.5.1) reads receipts from
+  EVERY root the run lane has written — the setting's
+  folder, ~/Forma/runs, and the state dir's legacy
+  runs/ — merged newest-first, so pre-move runs stay
+  visible to the widgets across the move. The footprint
+  and the receipt count above grade the output root
+  alone (the founder's separation); on a box with
+  pre-move runs the widgets' list is therefore the
+  wider one until the legacy receipts age out of its
+  bound. The writers all land in the root now; only
+  the reading spans the transition.
+- bin/forma-history (v0.5.3's reader, which resolved
+  state_dir()/runs as of its bytes) is adapted in this
+  same build, per the panel-details crew's sequencing
+  warning: its one resolution helper now returns the
+  same roots in the same order (the setting's folder,
+  ~/Forma/runs when it stands, the state dir's legacy
+  runs/), receipts merge deduped by name with the
+  first root winning, newest first BY RECEIPT NAME,
+  and a row's time derives from the receipt's stamp —
+  the probe's latestRun discipline, so the Previous
+  runs list and the widgets read one history. A run
+  written to ~/Forma/runs appears in its rows
+  (fixture, with the legacy merge and the dedupe).
+- Fixtures (tests/test_forma_runs_dir.py): a run under
+  a fixture HOME lands its full set + receipt in
+  ~/Forma/runs with nothing run-shaped in the state
+  dir; a changed setting redirects the next run and
+  leaves the first in place; ~ in the setting expands;
+  a blocked root and a read-only root each refuse
+  pre-act naming the folder; receipt paths resolve to
+  real files; the probe reports root + writability and
+  counts receipts at the root. Pre-existing run fixtures
+  (RunTests, LaneCase, ContextTests, ProposalActionTests,
+  BlenderCase) seat the runsDir setting on a fixture
+  folder, so no test writes the real home — the fixture
+  HOME route is RunsDirCase's alone, because a blanket
+  HOME override breaks the install verbs' toolchain
+  resolution (PATH, then the rustup home) that the
+  v0.4.9 fixtures deliberately exercise.
+- Fixture repairs the move exposed (in this build):
+  the history verb's tests set FORMA_STATE_DIR but
+  never isolated HOME, so a widened reader could see
+  the operator's real ~/Forma/runs — HistoryVerbTests
+  now isolates HOME; and RunMeasuresTests drove
+  forma-run under the real HOME (runs leaked into the
+  real ~/Forma/runs on every suite run) — it now
+  isolates HOME with the same save/restore idiom it
+  already used for the state dir. A full suite run
+  now leaves no ~/Forma behind on the dev box.
+- The merge onto the panel-details line (0.5.2 preview
+  window, 0.5.3 history, 0.5.4 visual pass) is
+  deliberate at three points: forma-state unions the
+  preview's previewAutoOpen with runsDir; the panel's
+  two bare openFolderProcess declarations (the
+  preview's and this build's) collapse to ONE Process
+  serving both Open acts; and the visual pass's pinned
+  function inventory gains exactly one name,
+  openRunsFolder — the pin updated in
+  tests/test_forma_visual.py as a named extension, not
+  a drift. The preview window needed no change: it
+  derives its runs folder from the envelope's own
+  paths, which now point at the output root.
+- QML rendering: UNVERIFIED until the founder's box,
+  as every wave before (H9 — rig proof stated as rig
+  proof).

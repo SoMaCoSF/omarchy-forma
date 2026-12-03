@@ -52,6 +52,14 @@ class BlenderCase(unittest.TestCase):
             "FORMA_BLENDER_BIN": self.fake_blender,
             "BLENDER_FAKE_ARGV_LOG": self.argv_log,
         })
+        # Runs land in the runs folder (the runsDir setting):
+        # point it at this case's planted-runs folder, which
+        # is where plant_run puts the runs under test.
+        out = subprocess.run(
+            [os.path.join(BIN, "forma-state"), "set", "runsDir",
+             self.runs()], env=self.env, capture_output=True,
+            text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -77,6 +85,10 @@ class BlenderCase(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def runs(self):
+        # The planted-runs folder: the state dir's runs/ by
+        # address, seated as the runs folder through the
+        # runsDir setting in setUp (runs live wherever the
+        # setting points; the fixtures point it here).
         return os.path.join(self.state_dir, "runs")
 
     def plant_run(self, stamp, receipt):

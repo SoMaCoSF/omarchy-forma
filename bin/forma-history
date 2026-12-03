@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # somacomarchy.forma run history: the previous runs, read
-# from the runs root's persisted receipts.
+# from the runs roots' persisted receipts.
 #
 # Every forma run persists its envelope as
-# runs/<stamp>.receipt.json (bin/forma-run writes it; the
+# <stamp>.receipt.json (bin/forma-run writes it; the
 # receipt IS the envelope). This verb reduces the newest
 # receipts to the rows the Script tab's Previous runs list
 # shows: each run's time, subcommand, verdict line, the
@@ -29,6 +29,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -46,10 +47,43 @@ def state_dir():
             "omarchy", "forma"))
 
 
-def runs_dir():
-    # The runs root, resolved exactly as bin/forma-run
-    # resolves it — one root for writer and reader.
-    return os.path.join(state_dir(), "runs")
+def load_settings():
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-state"), "get"],
+            capture_output=True, text=True, timeout=10)
+        return json.loads(out.stdout) or {}
+    except Exception:
+        return {}
+
+
+def runs_roots():
+    """Every root the run lane writes, in bin/forma-probe's
+    resolution order — the reader mirrors the probe's
+    latestRun block, so the history and the widgets read
+    the same history the same way: the runsDir setting's
+    folder when it names one (bin/forma-run's output
+    root), the output root ~/Forma/runs when it stands,
+    and the state dir's legacy runs/ (where runs landed
+    before the move). A root named twice is read once."""
+    roots = []
+
+    def add(path):
+        path = os.path.abspath(path)
+        if path not in roots:
+            roots.append(path)
+
+    raw = str(load_settings().get("runsDir") or "").strip()
+    if raw:
+        add(os.path.expanduser(raw))
+    default = os.path.join(os.path.expanduser("~"),
+                           "Forma", "runs")
+    if os.path.isdir(default):
+        add(default)
+    legacy = os.path.join(state_dir(), "runs")
+    if os.path.isdir(legacy):
+        add(legacy)
+    return roots
 
 
 def verdict_line(env):
@@ -98,24 +132,39 @@ def read_script(env):
         return None
 
 
+def stamp_time(name):
+    """The run's time from its receipt name's stamp
+    (YYYYMMDD-HHMMSS-…) — the probe's derivation, so a
+    receipt reads the same whichever root it sits in."""
+    try:
+        return time.strftime(
+            "%Y-%m-%d %H:%M:%S",
+            time.strptime(name[:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        return None
+
+
 def history(limit):
-    root = runs_dir()
     rows = []
     unreadable = 0
-    try:
-        names = [n for n in os.listdir(root)
-                 if n.endswith(".receipt.json")]
-    except OSError:
-        names = []
-    entries = []
-    for name in names:
-        path = os.path.join(root, name)
+    # Merge every root the run lane writes: receipts keyed
+    # by name (the first root in resolution order wins a
+    # duplicate), newest first BY RECEIPT NAME — the name
+    # is the run's timestamp, and name order survives
+    # copies that scramble mtimes (forma-probe's latestRun
+    # block merges the same roots the same way).
+    found = {}
+    for root in runs_roots():
         try:
-            entries.append((os.path.getmtime(path), path, name))
+            names = [n for n in os.listdir(root)
+                     if n.endswith(".receipt.json")]
         except OSError:
-            unreadable += 1
-    entries.sort(key=lambda e: e[0], reverse=True)
-    for mtime, path, name in entries[:limit]:
+            continue
+        for name in names:
+            if name not in found:
+                found[name] = os.path.join(root, name)
+    for name in sorted(found, reverse=True)[:limit]:
+        path = found[name]
         try:
             with open(path, encoding="utf-8") as fh:
                 env = json.load(fh)
@@ -130,11 +179,17 @@ def history(limit):
             if isinstance(value, str) and value:
                 image = value
                 break
+        at = stamp_time(name)
+        if at is None:
+            try:
+                at = time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(os.path.getmtime(path)))
+            except OSError:
+                at = ""
         rows.append({
             "stamp": name[: -len(".receipt.json")],
-            "at": time.strftime(
-                "%Y-%m-%d %H:%M:%S",
-                time.localtime(mtime)),
+            "at": at,
             "subcommand": env.get("subcommand") or "run",
             "ok": bool(env.get("ok")),
             "ms": env.get("ms"),

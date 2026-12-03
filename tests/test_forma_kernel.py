@@ -160,6 +160,15 @@ class LaneCase(unittest.TestCase):
         os.environ["FORMA_STATE_DIR"] = self.state_dir
         for var in ("FORMA_FAKE_BRIDGE_DIVERGE", "FORMA_FAKE_BRIDGE_FAIL"):
             os.environ.pop(var, None)
+        # Runs land in the runs folder (the runsDir setting,
+        # ~/Forma/runs by default): point the setting at a
+        # fixture folder so no test run writes the real home.
+        env = dict(os.environ)
+        out = subprocess.run(
+            [os.path.join(BIN, "forma-state"), "set", "runsDir",
+             os.path.join(self.tmp.name, "runs-out")],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def tearDown(self):
         if self._env is None:
