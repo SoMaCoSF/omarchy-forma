@@ -10,11 +10,18 @@
 # cover the connection check in its three states (down /
 # unreachable-model / serving) with the talk check and the
 # serve-log check, probe and chat held to full-block
-# parity. QML device rendering is UNVERIFIED (no QML
+# parity. The budget fixtures cover the ask's generation
+# budget against the lane's reported capacity: a lane
+# whose model card states a cap (and 400s above it with a
+# JSON error body) is clamped BEFORE the send; a lane
+# reporting no capacity keeps the setting whole; and a
+# refusing lane's own error words ride the refusal line.
+# QML device rendering is UNVERIFIED (no QML
 # runtime here), as with the rest of this plugin.
 #
 # Run: python3 -m unittest discover -s tests -v
 
+import io
 import json
 import os
 import shutil
@@ -643,6 +650,142 @@ class TalkServingTests(LaneServerCase):
             "latest": "error: nvrtc: a warning dressed as "
                       "an error"})
         self.assertEqual(self.probe()["tessera"], lane)
+
+
+class CappedLaneMixin:
+    """A lane with a stated per-request token cap: when
+    report_cap is set, the models payload reports the cap
+    as max_model_len (the tesserax card's own spelling);
+    any POST whose max_tokens exceeds the cap is refused
+    400 with a JSON error body naming the limit — the
+    founder's box failure (2026-12-03: the talk check
+    passed at 32 tokens, the real ask at the 8192 setting
+    got a bare 400), reproduced."""
+
+    token_cap = 1024
+    report_cap = True
+
+    def do_GET(self):
+        if self.path == "/v1/models" and self.report_cap:
+            FakeTessera.gets.append(self.path)
+            self._send_json({"data": [{
+                "id": "fake-model-1",
+                "max_model_len": self.token_cap}]})
+            return
+        FakeTessera.do_GET(self)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        body = json.loads(raw or b"{}")
+        if (body.get("max_tokens") or 0) > self.token_cap:
+            FakeTessera.bodies.append(body)
+            payload = {"error": {
+                "message": "max_tokens=%d exceeds the limit "
+                           "of %d tokens for this model"
+                           % (body.get("max_tokens"),
+                              self.token_cap),
+                "type": "invalid_request_error"}}
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.rfile = io.BytesIO(raw)
+        FakeTessera.do_POST(self)
+
+
+class FakeTesseraCapped(CappedLaneMixin, FakeTessera):
+    """The capped lane, reporting its capacity."""
+
+
+class FakeTesseraSilentCap(CappedLaneMixin, FakeTessera):
+    """The same refusing lane, but its models payload
+    reports NO capacity — nothing to clamp from."""
+
+    report_cap = False
+
+
+class BudgetClampTests(LaneServerCase):
+    """Fixture: the lane reports a capacity on its model
+    card and 400s any ask above it. The ask must succeed
+    by clamping BEFORE the send: the turn goes out at the
+    lane's capacity, and the budget rides the events and
+    the persisted record."""
+
+    handler = FakeTesseraCapped
+
+    def test_ask_clamps_to_reported_capacity(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[0]["event"], "meta")
+        budget = {"setting": 8192, "effective": 1024,
+                  "capacity": 1024}
+        self.assertEqual(events[0]["budget"], budget)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["budget"], budget)
+        # One talk exchange (32, under the cap), then the
+        # turn — sent at the clamped budget, never at 8192.
+        self.assertEqual(len(FakeTessera.bodies), 2)
+        self.assertEqual(FakeTessera.bodies[0]["max_tokens"],
+                         32)
+        self.assertEqual(FakeTessera.bodies[1]["max_tokens"],
+                         1024)
+        # The lane block is the talk check's, unchanged,
+        # and full-block probe parity still holds.
+        self.assertEqual(events[0]["tessera"]["state"],
+                         "serving")
+        self.assertEqual(self.probe()["tessera"],
+                         events[0]["tessera"])
+        # The persisted record carries the budget too.
+        with open(os.path.join(self.state_dir,
+                               "chat-thread.jsonl")) as fh:
+            record = json.loads(fh.readline())
+        self.assertEqual(record["body"]["budget"], budget)
+
+
+class NoCapacityBudgetTests(LaneServerCase):
+    """Fixture: the lane reports no capacity (the plain
+    card). Prior behavior stands: the setting goes whole
+    and the budget block says so."""
+
+    def test_no_capacity_keeps_the_setting_whole(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[0]["event"], "meta")
+        self.assertEqual(events[0]["budget"],
+                         {"setting": 8192, "effective": 8192,
+                          "capacity": None})
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(FakeTessera.bodies[1]["max_tokens"],
+                         8192)
+
+
+class ServerWordsTests(LaneServerCase):
+    """Fixture: the lane reports no capacity and refuses
+    the oversized ask with a JSON error body. The refusal
+    must carry the server's own words — not the bare
+    'HTTP Error 400: Bad Request' the founder's box got."""
+
+    handler = FakeTesseraSilentCap
+
+    def test_400_body_is_surfaced_verbatim(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(events[-1]["event"], "error")
+        message = events[-1]["message"]
+        self.assertIn("max_tokens=8192 exceeds the limit "
+                      "of 1024 tokens for this model", message)
+        self.assertIn("HTTP 400", message)
+        self.assertNotIn("Bad Request", message)
+        # The talk exchange (32) passed; the ask was
+        # refused on both its transports; no retry at a
+        # smaller budget happened, and the refused ask
+        # wrote no thread record.
+        self.assertEqual(len(FakeTessera.bodies), 3)
+        self.assertTrue(all(
+            b["max_tokens"] in (32, 8192)
+            for b in FakeTessera.bodies))
+        self.assertEqual(self.thread_items(), [])
 
 
 class TalkTimeoutTests(LaneServerCase):

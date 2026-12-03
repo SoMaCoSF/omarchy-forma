@@ -136,6 +136,13 @@ Item {
   property int chatElapsed: 0
   property int chatMaxTokens: 8192
   property int chatHistoryDepth: 8
+  // The last ask's budget as bin/forma-chat reported it
+  // (v0.4.6): {setting, effective, capacity} from the meta
+  // event — the lane's model card may state a capacity the
+  // effective budget clamped to. Null until the first ask;
+  // the Chat max tokens caption states the effective
+  // budget beside the setting when the two differ.
+  property var chatBudget: null
 
   // The thread flattened to rows for the ListView: one row
   // per exchange, one per proposal (so a proposal card is a
@@ -221,7 +228,9 @@ Item {
   function onChatEvent(line) {
     var ev = root.parseJson(line)
     if (!ev || !ev.event) return
-    if (ev.event === "delta") {
+    if (ev.event === "meta") {
+      if (ev.budget) root.chatBudget = ev.budget
+    } else if (ev.event === "delta") {
       root.liveChatReply = root.liveChatReply + String(ev.text || "")
     } else if (ev.event === "done") {
       root.liveChatReply = String(ev.reply || root.liveChatReply)
@@ -740,6 +749,9 @@ Item {
             Text {
               Layout.fillWidth: true
               text: !probe.status ? "checking…"
+                : probe.installInFlight
+                  ? "installing since " + probe.installSince
+                : probe.installFailed ? "install failed"
                 : !probe.installed ? "not installed"
                 : probe.version
                   + (probe.serverRunning ? "  ·  server :" + probe.serverPort : "  ·  server down")
@@ -802,12 +814,74 @@ Item {
             }
           }
 
+          // Installing: the state is DATA (bin/forma-install's
+          // marker in the state dir, read by the probe), not
+          // this instance's memory — a panel reopened
+          // mid-install lands here from the marker, whoever
+          // started the build.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Forma is installing"
+            visible: root.activeTab === "server"
+              && probe.status !== null && probe.installInFlight
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Installing forma at the pinned commit since "
+                  + probe.installSince + " — the cargo build takes "
+                  + "minutes. The state is the install marker in the "
+                  + "plugin's state dir, so it survives this panel "
+                  + "closing; reopen and it still reads installing "
+                  + "until the receipt lands or the act fails."
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          // Failed: the failure record the install verb
+          // persisted (its error line verbatim), with the
+          // retry in the operator's hand.
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Forma install failed"
+            visible: root.activeTab === "server"
+              && probe.status !== null && probe.installFailed
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "The last install act failed"
+                  + (probe.installSince ? " at " + probe.installSince : "")
+                  + ": " + probe.installError
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Button {
+                text: installProcess.running ? "Installing…" : "Install forma"
+                enabled: !installProcess.running
+                onClicked: root.install()
+              }
+            }
+          }
+
           // Not installed: say what Install does, plainly.
           GroupBox {
             Layout.fillWidth: true
             title: "Forma is not installed"
             visible: root.activeTab === "server"
               && probe.status !== null && !probe.installed
+              && !probe.installInFlight && !probe.installFailed
 
             ColumnLayout {
               anchors.fill: parent
@@ -1463,7 +1537,13 @@ Item {
 
                 Text {
                   Layout.fillWidth: true
-                  text: "generation budget per chat ask — reasoning spends from the same budget"
+                  text: (root.chatBudget
+                      && root.chatBudget.effective !== undefined
+                      && root.chatBudget.effective !== root.chatMaxTokens)
+                    ? "generation budget per chat ask — the lane reports a capacity of "
+                      + root.chatBudget.capacity + " for this model, so asks send "
+                      + root.chatBudget.effective + "; your setting stays the ceiling"
+                    : "generation budget per chat ask — reasoning spends from the same budget"
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap

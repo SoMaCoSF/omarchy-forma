@@ -901,3 +901,94 @@ closed the first two steps and left the third open.
   shown. The QML load gate passes on the edited panel.
 - QML rendering on the real shell: UNVERIFIED until the
   founder's box, as every wave before.
+
+## The budget clamp + the server's own words — v0.4.6 (2026-12-03)
+
+Founder box evidence, 2026-12-03 ~04:34 PT (forma
+0.4.4): the lane check read "serving · model
+qwen3-0.6b", the talk check passed, and the operator's
+first real ask failed verbatim: "forma-chat: the model
+did not answer (HTTP Error 400: Bad Request)." Two
+defects in one line: the ask could be refused for a
+budget the lane never agreed to, and the refusal threw
+away the server's explanation.
+
+**The discriminator, proven.** The talk exchange and
+the ask take the same POST /v1/chat/completions; they
+differ in exactly one load-bearing field — max_tokens
+(32 vs the panel setting's 8192) — plus the ask's
+message weight. The lane's own report names the limit
+it enforces: the model card on GET /v1/models carries
+`max_model_len` (tessera FEATURE-MAP §"GET /v1/models",
+exercised live: card fields id, object, created,
+owned_by, root, max_model_len, resident, bytes,
+load_seconds, loads; the fleet's own tessera-ask has
+always sent 2048 against this server). forma-chat read
+that card for the id and discarded the limit. The stub
+fixtures below reproduce the box's shape exactly: a
+lane that 400s with a JSON error body when max_tokens
+exceeds its stated cap passes the 32-token talk check
+and refuses the 8192 ask.
+
+**The fix (bin/forma-chat).**
+- `fetch_model_card` returns the whole first card;
+  `tessera_lane` reads the id off it (the check's words
+  and block are unchanged — the talk check is 0.4.4's,
+  untouched) and stashes the card for the ask through an
+  optional detail dict. No second fetch.
+- `model_capacity(card)`: the smallest positive limit
+  among the known spellings (`max_model_len`,
+  `max_tokens`, `max_output_tokens`,
+  `max_completion_tokens`, `max_context_length`,
+  `context_length`, `context_window`, `n_ctx`), on the
+  card or one level into its `meta` / `limits` objects.
+  None when the lane reports no limit.
+- The ask's effective budget is `min(setting,
+  capacity)` when a capacity is reported, else the
+  setting whole — computed BEFORE the send from the
+  lane's own report. The setting remains the operator's
+  ceiling; there is no retry at a smaller budget. The
+  budget `{setting, effective, capacity}` rides the
+  meta and done events and the persisted thread record;
+  the panel keeps the last ask's budget from the meta
+  event and the Chat max tokens caption states the
+  effective budget beside the setting when they differ
+  ("the lane reports a capacity of N for this model, so
+  asks send M; your setting stays the ceiling").
+- The server's own words: `server_error_text` pulls
+  the explanation out of an error body (an OpenAI-shaped
+  error object's message, then a string error, then a
+  message / detail field, then the body itself, capped
+  at 300 chars). The streamed path's `_StreamRefused`
+  now carries status + words instead of discarding the
+  body; the whole-path fallback catches HTTPError ahead
+  of the generic OSError and formats the refusal through
+  `http_error_line` — "the model did not answer (HTTP
+  400: <the server's words>)." A 400 still refuses the
+  act; it just refuses in the server's words.
+
+**Grades, honestly.**
+- Suite: three new chat fixtures — (a) capped lane
+  reporting `max_model_len: 1024`, 400ing above it: the
+  ask succeeds, the turn body carries max_tokens 1024
+  (the talk body still 32), meta/done/record carry
+  budget {8192, 1024, 1024}, and full-block probe parity
+  on the lane block still holds; (b) no-capacity lane:
+  budget {8192, 8192, null}, the turn goes out at 8192 —
+  prior behavior stands; (c) silent-cap lane (refuses
+  above 1024, reports nothing): the refusal line
+  contains the server's sentence verbatim and not the
+  bare "Bad Request", exactly 3 POSTs (talk + both ask
+  transports, none at a reduced budget), no thread
+  record. Full-suite tally in the ship record.
+- The box's live /v1/models payload was not re-read
+  from this VM (no lane stands here); `max_model_len`
+  rests on the tessera FEATURE-MAP's live exercise,
+  recorded above. If the box's server validates
+  prompt + budget against the window rather than the
+  budget alone, a clamped ask could still 400 — and
+  will now say so in the server's own words instead of
+  a bare reason phrase.
+- QML rendering: UNVERIFIED until the founder's box, as
+  every wave before; the QML load gate passes on the
+  edited panel (the suite carries it).

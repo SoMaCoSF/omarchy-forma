@@ -86,6 +86,25 @@ panel, whose serve state starts the Tessera server. A
 middle-state refusal also quotes the serve log's latest
 error line when one exists. Nothing fails silently.
 
+The ask's generation budget (v0.4.6): the panel setting is
+the operator's ceiling, never a promise the lane can keep
+it. The model card the lane check already read may state
+the model's capacity — tesserax reports max_model_len
+(the tessera FEATURE-MAP, exercised live); other
+OpenAI-shaped servers spell it max_tokens / context_length
+/ kin. When the card states a capacity, the ask's
+effective max_tokens clamps to it BEFORE the send — the
+clamp is computed from the lane's own report, never by
+retrying smaller after a refusal — and the budget
+{setting, effective, capacity} rides the meta / done
+events and the thread record, so the panel can state the
+effective budget beside the setting. When the lane
+reports no capacity the setting goes whole. And when the
+server refuses an ask with an error body, the refusal
+line carries the server's own words from that body —
+never the bare "did not answer" when the server explained
+itself.
+
 Settings are the panel's (bin/forma-state): chatMaxTokens,
 chatHistoryDepth. No file editing.
 
@@ -133,6 +152,19 @@ TALK_PROMPT = "Reply with one word: ready"
 # quoted at LOG_LINE_CAP chars.
 LOG_TAIL_LINES = 200
 LOG_LINE_CAP = 200
+# The lane's reported capacity: field spellings a model
+# card may state its limit under (max_model_len is the
+# tesserax card's own, exercised live). The ask clamps to
+# the smallest stated limit; no stated limit, no clamp.
+_CAPACITY_FIELDS = ("max_model_len", "max_tokens",
+                    "max_output_tokens",
+                    "max_completion_tokens",
+                    "max_context_length", "context_length",
+                    "context_window", "n_ctx")
+# A server's own words from an error body, quoted into the
+# refusal line, are capped so a verbose body cannot flood
+# the panel.
+ERROR_TEXT_CAP = 300
 ASK_TIMEOUT = 600
 RUN_TIMEOUT = 150
 MAX_PROPOSALS = 4
@@ -622,7 +654,12 @@ def read_port(arg_port):
         return 8080
 
 
-def fetch_model(port):
+def fetch_model_card(port):
+    """The lane's first model card from GET /v1/models —
+    the whole card, or None when the lane names no model.
+    The lane check reads the id off it; the ask reads the
+    card's stated capacity off the same report, so the two
+    never consult different versions of the lane's truth."""
     try:
         with urllib.request.urlopen(
                 "http://127.0.0.1:%d/v1/models" % port,
@@ -630,10 +667,81 @@ def fetch_model(port):
             data = json.loads(resp.read().decode("utf-8", "replace"))
         cards = data.get("data") or []
         if cards and isinstance(cards[0], dict) and cards[0].get("id"):
-            return str(cards[0]["id"])
+            return cards[0]
     except (OSError, ValueError):
         pass
     return None
+
+
+def fetch_model(port):
+    card = fetch_model_card(port)
+    return str(card["id"]) if card else None
+
+
+def model_capacity(card):
+    """The capacity the lane reports for its model: the
+    smallest positive limit among the card's known
+    spellings (_CAPACITY_FIELDS), looked for on the card
+    and one level into its meta / limits objects. None
+    when the lane reports no limit — then the ask keeps
+    the panel setting whole."""
+    if not isinstance(card, dict):
+        return None
+    found = []
+    sources = [card]
+    for key in ("meta", "limits"):
+        sub = card.get(key)
+        if isinstance(sub, dict):
+            sources.append(sub)
+    for source in sources:
+        for field in _CAPACITY_FIELDS:
+            value = source.get(field)
+            if isinstance(value, int) \
+                    and not isinstance(value, bool) and value > 0:
+                found.append(value)
+    return min(found) if found else None
+
+
+def server_error_text(raw):
+    """The server's own words from an error body: an
+    OpenAI-shaped error object's message first, then a
+    string error, then a plain message / detail field,
+    then the body itself — capped at ERROR_TEXT_CAP.
+    Empty when the body carries nothing."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    payload = None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"]).strip()[:ERROR_TEXT_CAP]
+        if isinstance(error, str) and error.strip():
+            return error.strip()[:ERROR_TEXT_CAP]
+        for key in ("message", "detail"):
+            if payload.get(key):
+                return str(payload[key]).strip()[:ERROR_TEXT_CAP]
+    return text[:ERROR_TEXT_CAP]
+
+
+def http_error_line(exc):
+    """The refusal detail for an HTTPError: the status and
+    the server's own words from the body it sent — never
+    the bare reason phrase ("Bad Request") when the server
+    explained itself in the body."""
+    words = ""
+    try:
+        words = server_error_text(
+            exc.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        words = ""
+    if words:
+        return "HTTP %d: %s" % (exc.code, words)
+    return "HTTP %d" % exc.code
 
 
 # The Tessera lane block: the one verdict shape probe, chat
@@ -786,14 +894,17 @@ def _talk_reason(port, failure):
     return head + ("failed (%s)" % failure[1])
 
 
-def tessera_lane(port):
+def tessera_lane(port, detail=None):
     """The connection check, run FIRST, once per send act:
     can forma actually talk to the lane's model? Health
     (GET /health) gates everything — a down lane is never
     asked anything. The model is read (GET /v1/models)
     only after health answers; the talk check runs only
     once a model is named. The lane grades "serving" only
-    when the exchange returns an answer."""
+    when the exchange returns an answer. When detail is a
+    dict, the model card the check read is stashed in
+    detail["card"] — the ask's budget clamp consults the
+    same report, never a second fetch."""
     log = serve_log_block()
     failure = _health_failure(port)
     if failure is not None:
@@ -821,7 +932,10 @@ def tessera_lane(port):
         return {"state": "down", "port": port, "model": None,
                 "reason": reason, "remedy": TESSERA_REMEDY,
                 "log": log}
-    model = fetch_model(port)
+    card = fetch_model_card(port)
+    model = str(card["id"]) if card else None
+    if detail is not None:
+        detail["card"] = card
     if not model:
         return {"state": "unreachable-model", "port": port,
                 "model": None,
@@ -871,7 +985,17 @@ def parse_sse(lines):
 
 
 class _StreamRefused(Exception):
-    pass
+    """The server answered the streamed ask with a non-200
+    status. Carries the status and the server's own words
+    from the body it sent, when it sent any — a refusal is
+    quoted, never reduced to a bare status."""
+
+    def __init__(self, status, words):
+        self.status = status
+        self.words = words
+        super().__init__("server answered HTTP %d%s"
+                         % (status,
+                            ": " + words if words else ""))
 
 
 def ask_streaming(port, model, messages, max_tokens):
@@ -887,8 +1011,9 @@ def ask_streaming(port, model, messages, max_tokens):
                      headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         if resp.status != 200:
-            resp.read()
-            raise _StreamRefused("server answered HTTP %d" % resp.status)
+            raw = resp.read().decode("utf-8", "replace")
+            raise _StreamRefused(resp.status,
+                                 server_error_text(raw))
         content_parts, reasoning_parts = [], []
         finish = usage = None
 
@@ -981,7 +1106,8 @@ def verb_ask(message, script, arg_port):
     # talk exchange against the Tessera serving lane before
     # any turn is attempted. A lane that is not serving
     # refuses here — no turn, no fabricated answer, no retry.
-    lane = tessera_lane(port)
+    lane_detail = {}
+    lane = tessera_lane(port, lane_detail)
     if lane["state"] == "down":
         emit({"event": "error", "tessera": lane,
               "message": "forma-chat: the Tessera lane is down "
@@ -1005,21 +1131,37 @@ def verb_ask(message, script, arg_port):
                          % (port, lane["reason"], log_line)})
         return 0
     model = lane["model"]
+    # The budget: the panel setting is the operator's
+    # ceiling; the lane's own report (the model card the
+    # check just read) may state a smaller capacity, and
+    # the effective budget clamps to it BEFORE the send —
+    # never by retrying smaller after a refusal. A lane
+    # that reports no capacity keeps the setting whole.
+    capacity = model_capacity(lane_detail.get("card"))
+    setting = settings["chatMaxTokens"]
+    effective = min(setting, capacity) if capacity else setting
+    budget = {"setting": setting, "effective": effective,
+              "capacity": capacity}
     emit({"event": "meta", "model": model, "surface": SURFACE,
-          "tessera": lane})
+          "tessera": lane, "budget": budget})
     context = build_context(script)
     records = read_records()
     messages = build_messages(context["block"], records, message,
                               settings["chatHistoryDepth"])
     try:
         reply, finish, usage = ask_streaming(
-            port, model, messages, settings["chatMaxTokens"])
+            port, model, messages, effective)
     except _StreamRefused:
         try:
             reply, finish, usage = ask_whole(
-                port, model, messages, settings["chatMaxTokens"])
+                port, model, messages, effective)
             if reply:
                 emit({"event": "delta", "text": reply})
+        except urllib.error.HTTPError as exc:
+            emit({"event": "error",
+                  "message": "forma-chat: the model did not answer "
+                             "(%s)." % http_error_line(exc)})
+            return 0
         except (OSError, ValueError) as exc:
             emit({"event": "error",
                   "message": "forma-chat: the model did not answer "
@@ -1043,11 +1185,11 @@ def verb_ask(message, script, arg_port):
     append_record("conversation", "chat · forma", {
         "surface": SURFACE, "mode": "surface", "model": model,
         "prompt": message, "reply": reply, "proposals": proposals,
-        "tessera": lane,
+        "tessera": lane, "budget": budget,
     })
     emit({"event": "done", "reply": reply, "finish": finish,
           "usage": usage, "proposals": proposals,
-          "tessera": lane})
+          "tessera": lane, "budget": budget})
     return 0
 
 
