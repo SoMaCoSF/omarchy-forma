@@ -692,3 +692,47 @@ health. Now the check is explicit, first, and shared:
 - QML rendering: UNVERIFIED until the founder's box, as
   every wave before this one. The panel change is one
   status line over the probe's block.
+
+## Panel load fix + QML load gate — v0.4.3 (2026-12-03)
+
+- **The defect (founder's box journal, 2026-12-03 04:08
+  PT).** `WARN scene: qs:///.../Panel.qml[75:34]: Invalid
+  property assignment: string expected`, repeated at every
+  shell reload: Panel.qml declared
+  `property string noticeIsError: false` — a bool value on a
+  string-typed property. The shell refused to instantiate
+  the panel; every door (toggle, own door, CLI open) knocked
+  on a panel that did not exist. Fleet-wide grep for the
+  pattern (a string/int/real property initialized to
+  true/false) hit forma only.
+- **The fix.** The declaration is now
+  `property bool noticeIsError: false` — the type its value
+  and every use demand. Usage audit: the one assignment
+  (`showResult(text, isError)`, Panel.qml) is fed a literal
+  true/false by all seven callers; the one read is a ternary
+  styling condition (`noticeIsError ? "#c0392b" : …`). No
+  other behavior changed.
+- **The gate (the class closed, not the instance).**
+  `tests/qml_load_gate.py` loads Panel.qml, Service.qml and
+  Content.qml under a real Qt6 runtime — the fleet qml-rig's
+  venv, stubs and registered types, the surfaces' own
+  processes running against a fixture HOME — captures every
+  Qt warning, and fails on any invalid-assignment warning
+  or any surface that errors or fails to create.
+  `tests/test_forma_qml_gate.py` drives it from the suite
+  (stated skip when no rig is reachable, the fleet
+  discipline). Fail-then-pass, both runs taken this build:
+  on the pre-fix bytes the gate exits 1 with Panel.qml
+  `created: false` and the error
+  `Panel.qml:75:34: Invalid property assignment: string
+  expected` — the journal's line, reproduced offscreen; on
+  the fixed bytes it exits 0, all three surfaces created,
+  zero invalid assignments (the only warnings are the rig
+  stub's own non-bindable Color notices, recorded, not
+  graded).
+- **Grades, honestly.** Suite tally in the ship record.
+  QML rendering beyond load — layout, look, feel — remains
+  UNVERIFIED until the founder's box, as every wave before;
+  what this build proves is that the panel now INSTANTIATES
+  under a real Qt runtime, which is the act that was
+  failing.

@@ -72,7 +72,7 @@ Item {
 
   readonly property bool opened: window.visible
   property string notice: ""
-  property string noticeIsError: false
+  property bool noticeIsError: false
   property string runSummary: ""
 
   readonly property string pluginDir: {
