@@ -116,6 +116,39 @@ Item {
   // answered with an earlier render's pixels.
   property int chatImageNonce: 0
 
+  // Preview state (panel-details item 1): the last finished
+  // run as the preview window shows it — built ONCE per run
+  // by finishRunPreview from the same envelope the SEE block
+  // reads, so the window and the tab can never disagree
+  // about a run. The image is the envelope's named render
+  // file (render, else draw, else a Blender assembly's png
+  // when the tie-in lands), the verdict line is composed
+  // from the envelope's own measures, the script is the
+  // exact text the operator ran (snapshotted at the press),
+  // and the artifact lines are the envelope's outputs. The
+  // auto-open setting (forma-state previewAutoOpen, default
+  // ON) gates only the window's appearance at completion;
+  // the state is built either way, so the Preview press
+  // beside the SEE block opens the same window on demand.
+  property bool previewAutoOpen: true
+  property bool previewHasRun: false
+  // The panel-side record that the preview window is open:
+  // set by the open acts, cleared by the window's own
+  // visible change (however the shell closed it). The
+  // window's visible property is the shell's fact; this is
+  // the panel's, kept in step by onVisibleChanged below.
+  property bool previewOpen: false
+  property string previewImagePath: ""
+  property string previewImageName: ""
+  property bool previewImageError: false
+  property int previewNonce: 0
+  property string previewTitle: ""
+  property string previewVerdict: ""
+  property string previewScript: ""
+  property string previewArtifacts: ""
+  property string previewRunsDir: ""
+  property string runScriptSnapshot: ""
+
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("."))
     return url.replace(/^file:\/\//, "")
@@ -355,6 +388,7 @@ Item {
     expanded = probe.expanded
     chatMaxTokens = probe.cfgChatMaxTokens
     chatHistoryDepth = probe.cfgChatHistoryDepth
+    previewAutoOpen = probe.cfgPreviewAutoOpen
     activeTab = probe.cfgActiveTab
   }
 
@@ -572,6 +606,7 @@ Item {
     root.runImagePath = ""
     root.runImageName = ""
     root.runImageError = false
+    root.runScriptSnapshot = script
     var cmd = [runPath, sub]
     if (kernelLane) cmd.push("--kernel")
     cmd.push("--script", script)
@@ -603,6 +638,121 @@ Item {
     root.runImageError = false
     root.runImageNonce = root.runImageNonce + 1
     root.runFinished = true
+  }
+
+  // The preview verdict for one run envelope: the head line
+  // (what ran, whether it held, how long), then the measured
+  // line from the envelope's own measures — bin/forma-run's
+  // top-level measures field, or the kernel block's forma
+  // measures when a kernel run carried them there — then the
+  // kernel agreement and a Blender assembly's own counts
+  // when the envelope carries them (the tie-in's shape:
+  // meshes/verts/faces at the top level). Nothing is read
+  // from the raw stdout tail and nothing is invented: a run
+  // whose envelope carries no measures shows its head line
+  // and its artifacts, and says no more than it knows.
+  function previewVerdictFor(r) {
+    if (!r) return "the run returned no readable result"
+    if (!r.ok)
+      return "FAILED — " + String(r.error || "forma run failed")
+    var lines = ["ok — forma " + String(r.subcommand || "run")
+      + " in " + String(r.ms || 0) + " ms"]
+    var m = null
+    if (r.measures && typeof r.measures === "object")
+      m = r.measures
+    else if (r.kernel && r.kernel.forma
+        && typeof r.kernel.forma === "object")
+      m = r.kernel.forma
+    if (m && m.volume !== undefined && m.volume !== null) {
+      lines.push("volume " + String(m.volume)
+        + " · watertight "
+        + (m.watertight === true ? "yes"
+          : m.watertight === false ? "no" : "—")
+        + " · " + String(m.verts !== undefined && m.verts !== null
+          ? m.verts : "—") + " verts / "
+        + String(m.faces !== undefined && m.faces !== null
+          ? m.faces : "—") + " faces")
+    }
+    if (r.kernel && r.kernel.status === "compared")
+      lines.push("kernel lane: " + String(r.kernel.verdict || "")
+        + " (Δvolume " + String((r.kernel.delta || {}).volume)
+        + ")")
+    if (typeof r.meshes === "number")
+      lines.push("Blender assembly: " + String(r.meshes)
+        + " meshes · " + String(r.verts) + " verts / "
+        + String(r.faces) + " faces")
+    return lines.join("\n")
+  }
+
+  // Build the preview state from a finished run's envelope
+  // and, when the auto-open setting is on, open the window.
+  // Called ONLY from runProcess's terminal branches — a run
+  // the operator triggered from this panel — so probe and
+  // check refreshes can never pop the window. A failed or
+  // unreadable run still builds its state (verdict + the
+  // named no-image state): the window shows what the run
+  // was, never a blank frame.
+  function finishRunPreview(r) {
+    var img = ""
+    if (r && r.ok) {
+      if (typeof r.render === "string" && r.render !== "")
+        img = r.render
+      else if (typeof r.draw === "string" && r.draw !== "")
+        img = r.draw
+      else if (typeof r.png === "string" && r.png !== "")
+        img = r.png
+    }
+    root.previewImagePath = img
+    root.previewImageName = img !== "" ? img.split("/").pop() : ""
+    root.previewImageError = false
+    root.previewNonce = root.previewNonce + 1
+    root.previewTitle = r
+      ? "forma " + String(r.subcommand || "run") + " — "
+        + (r.ok ? "ok" : "FAILED")
+      : "forma run — no readable result"
+    root.previewVerdict = root.previewVerdictFor(r)
+    root.previewScript = root.runScriptSnapshot
+    var arts = []
+    var dir = ""
+    var outs = (r && r.outputs) || []
+    for (var i = 0; i < outs.length; i++) {
+      var p = String(outs[i].path || "")
+      if (p === "") continue
+      arts.push(String(outs[i].kind || "out") + ": "
+        + p.split("/").pop() + " (" + String(outs[i].bytes || 0)
+        + " bytes)")
+      if (dir === "") dir = p.substring(0, p.lastIndexOf("/"))
+    }
+    if (r && typeof r.receipt === "string" && r.receipt !== "") {
+      arts.push("receipt: " + r.receipt.split("/").pop())
+      if (dir === "")
+        dir = r.receipt.substring(0, r.receipt.lastIndexOf("/"))
+    }
+    if (dir === "" && img !== "")
+      dir = img.substring(0, img.lastIndexOf("/"))
+    root.previewArtifacts = arts.join("\n")
+    root.previewRunsDir = dir
+    root.previewHasRun = true
+    if (root.previewAutoOpen)
+      root.openPreviewWindow()
+  }
+
+  function openPreviewWindow() {
+    root.previewOpen = true
+    previewWindow.visible = true
+  }
+
+  function closePreview() {
+    root.previewOpen = false
+    previewWindow.visible = false
+  }
+
+  // The demand path: the Preview press beside the SEE block
+  // opens the window for the latest finished run, whatever
+  // the auto-open setting says.
+  function openPreview() {
+    if (root.previewHasRun)
+      root.openPreviewWindow()
   }
 
   // The kernel lane's comparison lines for the run output:
@@ -687,12 +837,14 @@ Item {
         if (!r) {
           root.runSummary = "the run returned no readable result"
           root.finishRunImage(null)
+          root.finishRunPreview(null)
           return
         }
         if (!r.ok) {
           root.runSummary = "FAILED — " + String(r.error || "forma run failed")
             + (r.stderr ? "\n" + String(r.stderr) : "")
           root.finishRunImage(r)
+          root.finishRunPreview(r)
           return
         }
         var lines = ["ok — forma " + String(r.subcommand || "")
@@ -709,8 +861,18 @@ Item {
           lines.push(klines[n])
         root.runSummary = lines.join("\n")
         root.finishRunImage(r)
+        root.finishRunPreview(r)
       }
     }
+  }
+
+  // The preview window's Open runs folder press: the OS
+  // file browser on the run's own folder (the artifacts'
+  // directory, read from the envelope's paths — never a
+  // reconstructed runs/ path). Fire-and-forget by design.
+  Process {
+    id: openFolderProcess
+    running: false
   }
 
   Process {
@@ -852,6 +1014,164 @@ Item {
         root.docText = root.docName
           + " could not be read from the installed tree"
           + " — the read ended before it completed."
+      }
+    }
+  }
+
+  // The run preview window (panel-details item 1): the
+  // panel's OWN window, not a tab swap — it opens over the
+  // operator's place and closing it returns there. It shows
+  // the finished run as finishRunPreview built it: the
+  // render large, the verdict line, the script that made
+  // it, the artifact names, and the two acts (Open runs
+  // folder, Close). A run with no image shows the named
+  // empty state beside its verdict — never a blank frame.
+  FloatingWindow {
+    id: previewWindow
+    objectName: "previewWindow"
+    title: "Forma — run preview"
+    color: Color.popups.background
+    implicitWidth: Math.min(760,
+      Screen.width > 0 ? Screen.width - 40 : 760)
+    implicitHeight: Math.min(880,
+      Screen.height > 0 ? Screen.height - 60 : 880)
+    visible: false
+
+    onVisibleChanged: {
+      if (!visible) root.previewOpen = false
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      color: Color.popups.background
+      radius: Style.cornerRadius
+      focus: true
+      Keys.onEscapePressed: root.closePreview()
+
+      Flickable {
+        anchors.fill: parent
+        anchors.margins: Style.space(16)
+        contentWidth: width
+        contentHeight: previewCol.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        ColumnLayout {
+          id: previewCol
+          width: parent.width
+          spacing: Style.space(10)
+
+          Text {
+            Layout.fillWidth: true
+            text: root.previewTitle
+            color: Color.foreground
+            font.pixelSize: Style.font.title || Style.font.body
+            font.bold: true
+            wrapMode: Text.Wrap
+          }
+
+          Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 420
+            visible: root.previewImagePath !== ""
+              && !root.previewImageError
+            color: "#0b0e0d"
+            radius: Style.cornerRadius
+            border.color: Qt.darker(Color.foreground, 1.8)
+
+            Image {
+              id: previewImage
+              objectName: "previewImage"
+              anchors.fill: parent
+              anchors.margins: 8
+              source: root.previewImagePath !== ""
+                ? "file://" + root.previewImagePath
+                  + "?run=" + root.previewNonce
+                : ""
+              fillMode: Image.PreserveAspectFit
+              cache: false
+              asynchronous: true
+              onStatusChanged: {
+                if (status === Image.Error)
+                  root.previewImageError = true
+              }
+            }
+          }
+
+          Text {
+            objectName: "previewEmpty"
+            Layout.fillWidth: true
+            visible: root.previewImagePath === ""
+              || root.previewImageError
+            text: root.previewImageError
+              ? "this run's image did not load in the preview — the file is in the runs folder as "
+                + root.previewImageName
+              : "this run produced no image — the verdict and the artifacts are below"
+            color: Qt.darker(Color.foreground, 1.5)
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+          }
+
+          Text {
+            objectName: "previewVerdict"
+            Layout.fillWidth: true
+            text: root.previewVerdict
+            color: Color.foreground
+            font.pixelSize: Style.font.body
+            wrapMode: Text.Wrap
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Script"
+            color: Qt.darker(Color.foreground, 1.5)
+            font.pixelSize: Style.font.caption
+          }
+
+          TextEdit {
+            objectName: "previewScript"
+            Layout.fillWidth: true
+            text: root.previewScript
+            readOnly: true
+            selectByMouse: true
+            color: Color.foreground
+            font.pixelSize: Style.font.caption
+            font.family: "monospace"
+            wrapMode: TextEdit.Wrap
+          }
+
+          Text {
+            objectName: "previewArtifacts"
+            Layout.fillWidth: true
+            visible: root.previewArtifacts !== ""
+            text: root.previewArtifacts
+            color: Qt.darker(Color.foreground, 1.5)
+            font.pixelSize: Style.font.caption
+            font.family: "monospace"
+            wrapMode: Text.Wrap
+          }
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+
+            Button {
+              text: "Open runs folder"
+              enabled: root.previewRunsDir !== ""
+              onClicked: {
+                openFolderProcess.command =
+                  ["xdg-open", root.previewRunsDir]
+                openFolderProcess.running = true
+              }
+            }
+
+            Button {
+              text: "Close"
+              onClicked: root.closePreview()
+            }
+          }
+        }
       }
     }
   }
@@ -1417,6 +1737,25 @@ Item {
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Button {
+                    objectName: "previewOpenButton"
+                    text: "Preview"
+                    onClicked: root.openPreview()
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    text: "opens the preview window for this run — the render large, its verdict, and the script that made it"
+                    color: Qt.darker(Color.foreground, 1.5)
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.Wrap
+                  }
                 }
               }
             }
@@ -2026,6 +2365,35 @@ Item {
                 Text {
                   Layout.fillWidth: true
                   text: "the service starts forma-server when the shell loads"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Preview"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                CheckBox {
+                  id: previewBox
+                  checked: root.previewAutoOpen
+                  onToggled: {
+                    root.previewAutoOpen = checked
+                    root.saveSetting("previewAutoOpen", checked)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Preview: auto-open on run — a finished run opens its render in the preview window; off leaves the render in the Script tab only (the Preview press there still opens it)"
                   color: Qt.darker(Color.foreground, 1.5)
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap

@@ -11,7 +11,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.4.9
+- **Version:** 0.5.2
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
@@ -42,6 +42,21 @@ headless-Blender stack.
   The script and its artifacts are kept together in the state
   dir's `runs/` folder, and every run reports a typed result —
   a failure shows its exit code and stderr, never silence.
+- **Sees the run — inline, then in a preview window.** A
+  finished run's render shows in the Script tab under its
+  receipt (v0.4.5), and since v0.5.2 it also opens in the
+  panel's own preview window: the render large, the verdict
+  line (volume, watertight, verts/faces — from the run
+  envelope's own measures, which `bin/forma-run` names at
+  the top level), the script that made it, and the artifact
+  names, with Open runs folder and Close. Auto-open fires
+  once per run you trigger from the panel, never for probe
+  or check refreshes; the **Preview: auto-open on run**
+  setting (Server tab, default on) gates it, and a Preview
+  press beside the Script tab's render opens the window for
+  the latest run whenever you ask. A run with no image
+  shows its verdict beside a named empty state — never a
+  blank frame.
 - **Derives through a second engine — the kernel lane.**
   The OpenGeometry kernel (SOM-DOC-10902) sits beside forma the way it sits beside a
   host in the kernel-beside-host topology (SOM-DOC-10905):

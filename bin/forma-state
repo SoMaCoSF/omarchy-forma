@@ -26,6 +26,12 @@
 #                   spends from the same budget).
 #   chatHistoryDepth int 0..50, default 8 — prior chat exchanges
 #                   sent with each chat ask.
+#   previewAutoOpen bool, default true — when a run the
+#                   operator triggered from the panel finishes,
+#                   its render opens in the preview window;
+#                   off leaves the render in the Script tab's
+#                   SEE block only (the Preview press beside it
+#                   still opens the window on demand).
 #   activeTab       enum server|script|chat|state|docs,
 #                   default server — the tab seat the panel
 #                   reopens on (SOM-DOC-11039; the tab grammar
@@ -57,7 +63,7 @@
 state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
 state_file="$state_dir/ui-state.json"
 
-defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8, "activeTab": "server", "updateState": "unchecked", "updateReason": "", "lastVerdict": ""}'
+defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8, "previewAutoOpen": true, "activeTab": "server", "updateState": "unchecked", "updateReason": "", "lastVerdict": ""}'
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "forma-state: jq not found on PATH" >&2
@@ -125,7 +131,7 @@ case "${1:-}" in
         if (( value > 50 )); then value=50; fi
         jqarg=(--argjson v "$value")
         ;;
-      strictDefault|autoStartServer|expanded)
+      strictDefault|autoStartServer|expanded|previewAutoOpen)
         [[ $value == "true" || $value == "false" ]] \
           || { echo "forma-state: $key must be true or false" >&2; exit 2; }
         jqarg=(--argjson v "$value")
@@ -149,7 +155,7 @@ case "${1:-}" in
         jqarg=(--arg v "$value")
         ;;
       *)
-        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth | activeTab | updateState | updateReason | lastVerdict)" >&2
+        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth | previewAutoOpen | activeTab | updateState | updateReason | lastVerdict)" >&2
         exit 2
         ;;
     esac

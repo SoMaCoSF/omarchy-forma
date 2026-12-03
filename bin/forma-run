@@ -551,6 +551,27 @@ def run(subcommand, script_text, strict=None, script_file=None,
             envelope["render"] = out["path"]
         elif out["kind"] == "svg":
             envelope["draw"] = out["path"]
+    if ok:
+        # The run's measured verdict, named at the top level
+        # (the preview window's verdict line reads THIS, the
+        # same discipline as render/draw above): forma's own
+        # invariants for the exported part, parsed from the
+        # run's stdout by the same parser the kernel lane
+        # grades against. Present only when the stdout carried
+        # parseable measures (an eval's --json Observation
+        # does); never reconstructed by a consumer from the
+        # raw stdout tail.
+        effective_text = script_text
+        if effective_text is None:
+            try:
+                with open(script_path, encoding="utf-8") as fh:
+                    effective_text = fh.read()
+            except OSError:
+                effective_text = None
+        measures = parse_forma_measures(
+            stdout, _assigned_part(effective_text or ""))
+        if measures is not None:
+            envelope["measures"] = measures
     if kernel:
         # Attached BEFORE the receipt is written, so the
         # persisted receipt carries both lanes + the verdict.

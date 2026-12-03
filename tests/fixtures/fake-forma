@@ -37,7 +37,15 @@ def main(argv):
             with open(out, "wb") as fh:
                 fh.write(b"FAKE-" + cmd.upper().encode() + b"\n")
         if cmd == "eval":
-            print('{"verts": 8, "faces": 6, "watertight": true}')
+            if os.environ.get("FORMA_FAKE_OBSERVATION") == "1":
+                # The real eval --json Observation shape:
+                # parts {name: invariants} — what forma-run's
+                # measures parser reads.
+                print('{"parts": {"flange": {"volume": 2.88786,'
+                      ' "watertight": true, "verts": 72,'
+                      ' "faces": 144}}}')
+            else:
+                print('{"verts": 8, "faces": 6, "watertight": true}')
         return 0
     print(f"ERR: unknown subcommand '{cmd}'", file=sys.stderr)
     return 2

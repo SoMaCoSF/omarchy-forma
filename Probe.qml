@@ -169,6 +169,11 @@ Item {
     && settings.chatHistoryDepth !== undefined
     && settings.chatHistoryDepth !== null
     ? Number(settings.chatHistoryDepth) : 8
+  // Preview auto-open (the run preview window): default ON,
+  // the forma-state default — a stored false is the only
+  // thing that turns it off.
+  readonly property bool cfgPreviewAutoOpen: settings
+    ? settings.previewAutoOpen !== false : true
 
   // State tab material (SOM-DOC-11039): this panel's identity,
   // its persisted tab + plugin-update state, its state dir's

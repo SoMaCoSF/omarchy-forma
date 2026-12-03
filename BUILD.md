@@ -1471,3 +1471,72 @@ unloadable render names its file, the list renders
 three rows newest-first with the failed run's row
 carrying its script summary. QML rendering on the
 founder's box stays UNVERIFIED, as every wave.
+
+## The run preview window — v0.5.2 (2026-12-03)
+
+Panel-details item 1 (founder, 2026-12-03 ~05:25 PT: "we
+need to update the panel for a lot of details — auto open
+in preview window — etc."). Until this version a finished
+run's render existed in exactly one seat: the Script tab's
+SEE block, in the tab, at the tab's size — the operator
+still had to go and look at the panel to see the model.
+Now the run comes to the operator.
+
+- A second FloatingWindow owned by the panel (not a tab
+  swap — the operator keeps their place): the run's render
+  large, the verdict line, the script that made it, the
+  artifact names, and two acts — Open runs folder (xdg-open
+  on the artifacts' own directory, read from the envelope's
+  paths) and Close (Esc too). It opens on completion of a
+  run the operator triggered from this panel:
+  finishRunPreview is called ONLY from runProcess's three
+  terminal branches, so probe/check refreshes and other
+  background acts can never pop it. A failed or unreadable
+  run still builds its state — verdict plus the named
+  no-image state — never a blank frame.
+- One state, two seats: finishRunPreview builds the
+  preview state from the same envelope finishRunImage
+  reads, so window and tab cannot disagree about a run.
+  The image is the envelope's named file only — render,
+  else draw, else an assembly's png (the Blender tie-in's
+  shape, whose counts the verdict line also carries when
+  present) — with the SEE block's cache discipline (per-run
+  nonce in the source, cache: false).
+- The verdict line's measures are the envelope's own:
+  bin/forma-run now names the run's measures at the top
+  level (volume / watertight / verts / faces, parsed from
+  the run's stdout by the same parser the kernel lane
+  grades against; present only when the stdout carried
+  them — an eval's --json Observation does), so the
+  persisted receipt carries them and no consumer
+  reconstructs numbers from the raw stdout tail. The
+  panel's fallback is the kernel block's forma measures;
+  a run with neither shows its head line and artifacts.
+- The setting is forma-state's previewAutoOpen (bool,
+  default true), seated as the Preview checkbox beside the
+  other Server settings: "Preview: auto-open on run". Off
+  leaves the render in the Script tab only (v0.4.5
+  behavior); the state is still built, and the Preview
+  press beside the SEE block opens the window for the
+  latest run on demand.
+- The panel keeps its own record of the window's openness
+  (root.previewOpen, set by the open acts, cleared by the
+  window's visible change however the shell closed it).
+  Rig seam, named: the qml-rig's FloatingWindow stub is a
+  real QtQuick Window whose visible property does not flip
+  under the offscreen platform (proven by direct
+  setProperty), so tests/qml_preview_check.py grades the
+  panel-side record plus the window's full content state;
+  the window's actual appearance is the real shell's
+  behavior — QML rendering UNVERIFIED until the founder's
+  box, as every wave before.
+- Fixtures: tests/test_forma_preview.py — the setting's
+  default/round-trip/refusal, forma-run's measures field
+  (an Observation-shaped fake eval; absent, never invented,
+  when the stdout carries none), structural pins on the
+  wiring, and four rig scenarios (image at Ready with the
+  verdict matching the receipt; no-image named state with
+  the verdict intact; setting-off suppression + demand
+  open; close + demand reopen). The fake-forma fixture
+  gains an opt-in Observation stdout (FORMA_FAKE_OBSERVATION,
+  default off — no existing fixture changes shape).
