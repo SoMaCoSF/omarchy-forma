@@ -211,6 +211,76 @@ class InstallTests(EnvCase):
         self.assertFalse(result["ok"])
         self.assertIn("points at", result["error"])
 
+    def test_install_marker_present_during_build(self):
+        # The marker is the install state as data: a cargo
+        # that snapshots the state dir mid-build must find
+        # it already there (written BEFORE the build starts),
+        # naming this act.
+        probe_dir = os.path.join(self.tmp.name, "build-probe")
+        os.makedirs(probe_dir)
+        cargo = os.path.join(self.toolbin, "cargo")
+        with open(cargo, "w") as fh:
+            fh.write(
+                "#!/bin/bash\n"
+                "cp \"$FORMA_STATE_DIR/install-inflight.json\" \""
+                + probe_dir + "/marker.json\"\n"
+                "exec \"" + os.path.join(FIXTURES, "fake-cargo")
+                + "\" \"$@\"\n")
+        os.chmod(cargo, 0o755)
+        self.install_ok()
+        marker = json.loads(open(os.path.join(
+            probe_dir, "marker.json")).read())
+        self.assertEqual(marker["act"], "engine")
+        self.assertEqual(marker["pin"], PIN)
+        self.assertIsInstance(marker["pid"], int)
+        self.assertTrue(marker["startedAt"])
+
+    def test_install_success_clears_marker_and_failure(self):
+        self.install_ok()
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-failed.json")))
+
+    def test_install_failed_build_persists_failure_record(self):
+        # A cargo that refuses the build: the failure becomes
+        # a persisted record with the verb's error line, and
+        # the in-flight marker is gone.
+        cargo = os.path.join(self.toolbin, "cargo")
+        with open(cargo, "w") as fh:
+            fh.write("#!/bin/bash\nexit 1\n")
+        os.chmod(cargo, 0o755)
+        out = self.install()
+        self.assertEqual(out.returncode, 1)
+        result = json.loads(out.stdout)
+        self.assertIn("cargo build failed", result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "install-failed.json")).read())
+        self.assertEqual(record["pin"], PIN)
+        self.assertIn("cargo build failed", record["error"])
+        self.assertTrue(record["failedAt"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install.json")))
+
+    def test_install_failure_keeps_prior_receipt(self):
+        # A failed REFRESH converts its marker but never
+        # touches the standing install it failed to replace.
+        self.install_ok()
+        env = dict(self.env)
+        env["FORMA_REPO_URL"] = "https://example.invalid/other.git"
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 1)
+        record = json.loads(open(os.path.join(
+            self.state_dir, "install-failed.json")).read())
+        self.assertIn("points at", record["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-inflight.json")))
+        receipt = json.loads(open(os.path.join(
+            self.state_dir, "install.json")).read())
+        self.assertEqual(receipt["pin"], PIN)
+
 
 class ProbeTests(EnvCase):
     def probe(self, env=None):
@@ -264,6 +334,79 @@ class ProbeTests(EnvCase):
         p = self.probe()
         self.assertTrue(p["install"]["installed"])
         self.assertFalse(p["install"]["pinCurrent"])
+
+    # --- the install state as data (marker/failure files) ---
+
+    def _write_state_file(self, name, obj):
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(os.path.join(self.state_dir, name), "w") as fh:
+            json.dump(obj, fh)
+
+    def test_probe_install_state_absent(self):
+        p = self.probe()
+        self.assertEqual(p["install"]["state"], "absent")
+        self.assertIsNone(p["install"]["since"])
+        self.assertIsNone(p["install"]["error"])
+        self.assertEqual(p["kernel"]["state"], "absent")
+        self.assertIsNone(p["kernel"]["since"])
+        self.assertIsNone(p["kernel"]["error"])
+
+    def test_probe_install_state_installed(self):
+        self.install_ok()
+        p = self.probe()
+        self.assertEqual(p["install"]["state"], "installed")
+        receipt = json.loads(open(os.path.join(
+            self.state_dir, "install.json")).read())
+        self.assertEqual(p["install"]["since"], receipt["builtAt"])
+        self.assertIsNone(p["install"]["error"])
+
+    def test_probe_install_state_installing(self):
+        self._write_state_file("install-inflight.json", {
+            "startedAt": "2026-12-03T04:00:00-08:00",
+            "pin": PIN, "pid": 4242, "act": "engine"})
+        p = self.probe()
+        self.assertEqual(p["install"]["state"], "installing")
+        self.assertEqual(p["install"]["since"],
+                         "2026-12-03T04:00:00-08:00")
+        self.assertIsNone(p["install"]["error"])
+        self.assertFalse(p["install"]["installed"])
+
+    def test_probe_install_state_stale_marker_still_installing(self):
+        # Facts only: a marker from long ago, its pid owned
+        # by nothing, still reads "installing" with its
+        # startedAt — staleness grading is the consumer's
+        # act (Preflight's), never the probe's.
+        self._write_state_file("install-inflight.json", {
+            "startedAt": "2020-01-01T00:00:00-08:00",
+            "pin": PIN, "pid": 999999, "act": "engine"})
+        p = self.probe()
+        self.assertEqual(p["install"]["state"], "installing")
+        self.assertEqual(p["install"]["since"],
+                         "2020-01-01T00:00:00-08:00")
+
+    def test_probe_install_state_failed(self):
+        self._write_state_file("install-failed.json", {
+            "failedAt": "2026-12-03T04:05:00-08:00",
+            "pin": PIN, "error": "cargo build failed — see above"})
+        p = self.probe()
+        self.assertEqual(p["install"]["state"], "failed")
+        self.assertEqual(p["install"]["since"],
+                         "2026-12-03T04:05:00-08:00")
+        self.assertEqual(p["install"]["error"],
+                         "cargo build failed — see above")
+
+    def test_probe_install_marker_outranks_receipt(self):
+        # A refresh builds over a standing install: the
+        # marker wins, the receipt's facts ride along.
+        self.install_ok()
+        self._write_state_file("install-inflight.json", {
+            "startedAt": "2026-12-03T04:10:00-08:00",
+            "pin": PIN, "pid": 4242, "act": "engine"})
+        p = self.probe()
+        self.assertTrue(p["install"]["installed"])
+        self.assertEqual(p["install"]["state"], "installing")
+        self.assertEqual(p["install"]["since"],
+                         "2026-12-03T04:10:00-08:00")
 
 
 class ServerCtlTests(EnvCase):
@@ -461,6 +604,35 @@ class ManifestTests(unittest.TestCase):
         with open(os.path.join(PLUGIN, "Panel.qml")) as fh:
             head = fh.read(200)
         self.assertIn("SOM-DOC-11015", head)
+
+    def test_panel_reads_install_state_from_the_probe(self):
+        # The Server tab's install state is the probe's data
+        # (the marker/failure/receipt files), so a panel
+        # reopened mid-install shows the act, not amnesia:
+        # Probe.qml exposes the state views and Panel.qml
+        # seats an installing box and a failed box (with the
+        # record's error line) beside the not-installed box.
+        with open(os.path.join(PLUGIN, "Probe.qml")) as fh:
+            probe_qml = fh.read()
+        self.assertIn("installState", probe_qml)
+        self.assertIn("installInFlight", probe_qml)
+        self.assertIn("installFailed", probe_qml)
+        self.assertIn("installSince", probe_qml)
+        self.assertIn("installError", probe_qml)
+        with open(os.path.join(PLUGIN, "Panel.qml")) as fh:
+            panel = fh.read()
+        self.assertIn("probe.installInFlight", panel)
+        self.assertIn("probe.installFailed", panel)
+        self.assertIn('"installing since " + probe.installSince', panel)
+        self.assertIn('title: "Forma is installing"', panel)
+        self.assertIn('title: "Forma install failed"', panel)
+        self.assertIn("probe.installError", panel)
+        # And the Install button actually starts the verb:
+        # root.install() binds installProcess's command (it
+        # previously set running on a command-less Process —
+        # the banner was the act's only product).
+        self.assertIn("installProcess.command = [root.installPath]",
+                      panel)
 
 
 if __name__ == "__main__":

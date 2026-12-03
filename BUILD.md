@@ -992,3 +992,87 @@ and refuses the 8192 ask.
 - QML rendering: UNVERIFIED until the founder's box, as
   every wave before; the QML load gate passes on the
   edited panel (the suite carries it).
+
+## The install state is data — v0.4.7 (2026-12-03)
+
+Root, established by the Preflight state crew's recon:
+Preflight could not read the Forma panel's install state
+because the state did not exist on disk. bin/forma-install
+wrote install.json only at the END of a successful build;
+a failed build persisted nothing; the panel's "installing
+forma at the pinned commit" banner was an in-memory string
+gated on the process object. Any surface that wanted the
+state — Preflight above all — was guessing from the
+receipt's absence.
+
+- **The marker pair (both install verbs).**
+  bin/forma-install writes `install-inflight.json` in the
+  state dir — `{startedAt, pin, pid, act: "engine"}` —
+  BEFORE the clone/build starts (after the tool checks and
+  the state dir's mkdir; a new act first removes the prior
+  failure record). On success the marker is removed as the
+  receipt lands. On ANY failure past that point, fail()
+  converts the marker into `install-failed.json` —
+  `{failedAt, pin, error}` — which stays until the next
+  install act starts. A failure BEFORE the marker (no jq,
+  no git, no cargo) has no state to persist into and stays
+  stdout-only: cargo missing still grades absent, never
+  failed. bin/forma-kernel-install carries the same
+  discipline with its own pair
+  (kernel-install-inflight.json / kernel-install-failed.json,
+  act: "kernel"); its pre-marker refusal is the unpinned
+  lock, verified before the act starts.
+- **The probe reports it.** The `install` block gains
+  `state` ∈ {absent, installing, installed, failed} +
+  `since` (the marker's startedAt / the failure's
+  failedAt / the receipt's builtAt) + `error` (the failure
+  record's line, else null); the `kernel` block gains the
+  same three. Precedence: marker > receipt > failure — a
+  refresh in flight over a standing install reads
+  "installing", and a failed FIRST install reads "failed",
+  not "absent". Additive only: every prior field keeps its
+  meaning (installed still requires the receipt + binary +
+  a live `forma version`). Facts only: a marker whose pid
+  is long gone still reports "installing" with its
+  startedAt — staleness GRADING is the consumer's act
+  (Preflight's half of this wave), never the probe's. The
+  State tab's verdicts gain the in-flight and failed lines,
+  and the footprint names the four marker/failure files.
+- **The panel reads the same state.** Probe.qml gains
+  installState / installInFlight / installFailed /
+  installSince / installError (+ the kernel views). The
+  Server tab seats two boxes beside "Forma is not
+  installed": "Forma is installing" (visible whenever the
+  marker stands — a panel REOPENED mid-install lands here
+  from the file, whoever started the build) and "Forma
+  install failed" (the record's error line verbatim, the
+  retry in the operator's hand); the header line reads
+  "installing since <time>" / "install failed" ahead of
+  "not installed". The not-installed box yields to both.
+- **A second root, found in the same fence:** the Install
+  button never started the verb. installProcess declared
+  no command and root.install() set `running` on the
+  command-less Process — the banner was the act's only
+  product, which is why a box could sit at "installing"
+  forever with no build running and nothing on disk.
+  root.install() now binds
+  `installProcess.command = [root.installPath]` first
+  (the ctl()/runForma() pattern), pinned by a structural
+  test.
+- Fixtures: a cargo wrapper that snapshots the state dir
+  mid-build proves the marker precedes the build and names
+  the act; a refusing cargo proves the failure record
+  (error line, marker gone, no receipt); a failed refresh
+  keeps the prior receipt; probe fixtures cover absent /
+  installed (since = builtAt) / installing / stale marker
+  (still installing, its age is the since) / failed (error
+  verbatim) / marker-outranks-receipt; kernel fixtures
+  cover the same cycle plus the pre-marker boundary (an
+  unpinned lock persists nothing) and a smoke failure
+  converting after the marker. Suite green in tree and
+  from a fresh clone (tallies in the ship commit); the
+  QML load gate stays green on the edited panel.
+- QML rendering: UNVERIFIED until the founder's box, as
+  every wave before. The panel-reopen behavior is proven
+  at the data layer (the probe reads files, not a panel
+  instance) and pinned structurally in the panel source.

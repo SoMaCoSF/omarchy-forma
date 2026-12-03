@@ -5,11 +5,21 @@
 # Everything the panel knows comes from this script, read from
 # real surfaces:
 #   - install: the install receipt bin/forma-install wrote
-#     (install.json) plus a live `forma version` answer.
+#     (install.json) plus a live `forma version` answer, and
+#     the install STATE as data: the verb's in-flight marker
+#     (install-inflight.json) and failure record
+#     (install-failed.json) read beside the receipt into
+#     state ∈ {absent, installing, installed, failed} +
+#     since + error. The state is the marker/receipt files'
+#     facts — a marker whose pid is gone still reports
+#     "installing" with its startedAt; grading staleness is
+#     the consumer's act (Preflight's), never the probe's.
 #   - kernel: the kernel lane's receipt
 #     (kernel-install.json, bin/forma-kernel-install) plus the
 #     bridge binary's presence — a one-shot derivation lane,
-#     so standing is receipt + binary, never a live poll.
+#     so standing is receipt + binary, never a live poll —
+#     and the same state discipline from the kernel verb's
+#     marker/failure pair.
 #   - server: bin/forma-server-ctl status (pidfile + GET
 #     /health on loopback).
 #   - tessera: the serving lane's CONNECTION verdict — the
@@ -52,7 +62,11 @@ KERNEL_PIN="61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"
 
 state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
 receipt="$state_dir/install.json"
+marker="$state_dir/install-inflight.json"
+failure_rec="$state_dir/install-failed.json"
 kernel_receipt="$state_dir/kernel-install.json"
+kernel_marker="$state_dir/kernel-install-inflight.json"
+kernel_failure_rec="$state_dir/kernel-install-failed.json"
 bin_dir="$state_dir/bin"
 here="$(dirname "$0")"
 
@@ -85,6 +99,30 @@ if [[ $installed == true && $pin_installed != "null" ]]; then
   [[ $(printf '%s' "$pin_installed" | jq -r '.') == "$PIN" ]] && pin_current=true
 fi
 
+# The install state as data (the marker/failure discipline
+# bin/forma-install writes): an in-flight marker outranks a
+# standing receipt (a refresh builds over an installed
+# engine), a failure record outranks the bare absence it
+# explains. since is the state's own timestamp — the
+# marker's startedAt, the failure's failedAt, the receipt's
+# builtAt; error is the failure record's line, else null.
+# The probe reports facts only: a marker is "installing"
+# however old it is — staleness grading is the consumer's.
+install_state="absent"
+install_since=null
+install_error=null
+if [[ -f $marker ]] && jq -e '.' "$marker" >/dev/null 2>&1; then
+  install_state="installing"
+  install_since="$(jq -c '.startedAt // null' "$marker")"
+elif [[ $installed == true ]]; then
+  install_state="installed"
+  install_since="$built_at"
+elif [[ -f $failure_rec ]] && jq -e '.' "$failure_rec" >/dev/null 2>&1; then
+  install_state="failed"
+  install_since="$(jq -c '.failedAt // null' "$failure_rec")"
+  install_error="$(jq -c '.error // null' "$failure_rec")"
+fi
+
 # --- kernel lane ----------------------------------------------
 # The second derivation lane's standing, read the same way:
 # the receipt bin/forma-kernel-install wrote, plus the bridge
@@ -103,6 +141,23 @@ fi
 kernel_pin_current=false
 if [[ $kernel_installed == true && $kernel_pin_installed != "null" ]]; then
   [[ $(printf '%s' "$kernel_pin_installed" | jq -r '.') == "$KERNEL_PIN" ]] && kernel_pin_current=true
+fi
+
+# The kernel lane's install state, same discipline and same
+# precedence as the engine's (marker > receipt > failure).
+kernel_state="absent"
+kernel_since=null
+kernel_error=null
+if [[ -f $kernel_marker ]] && jq -e '.' "$kernel_marker" >/dev/null 2>&1; then
+  kernel_state="installing"
+  kernel_since="$(jq -c '.startedAt // null' "$kernel_marker")"
+elif [[ $kernel_installed == true ]]; then
+  kernel_state="installed"
+  kernel_since="$kernel_built_at"
+elif [[ -f $kernel_failure_rec ]] && jq -e '.' "$kernel_failure_rec" >/dev/null 2>&1; then
+  kernel_state="failed"
+  kernel_since="$(jq -c '.failedAt // null' "$kernel_failure_rec")"
+  kernel_error="$(jq -c '.error // null' "$kernel_failure_rec")"
 fi
 
 # --- tessera serving lane (connection + talk check) -----------
@@ -258,7 +313,11 @@ size_of() {
 }
 fp_total="$(size_of "$state_dir")"
 fp_receipt="$(size_of "$receipt")"
+fp_marker="$(size_of "$marker")"
+fp_failure="$(size_of "$failure_rec")"
 fp_kernel_receipt="$(size_of "$kernel_receipt")"
+fp_kernel_marker="$(size_of "$kernel_marker")"
+fp_kernel_failure="$(size_of "$kernel_failure_rec")"
 fp_kernel_src="$(size_of "$state_dir/kernel-src")"
 fp_runs="$(size_of "$state_dir/runs")"
 fp_thread="$(size_of "$state_dir/chat-thread.jsonl")"
@@ -295,6 +354,20 @@ if [[ $kernel_installed == true ]]; then
   kver_plain="$(printf '%s' "$kernel_crate_version" | jq -r '. // "3.0.1"')"
   add_verdict "kernel lane install: OpenGeometry $kver_plain at pin ${kpin_plain:0:7} (receipt $kernel_receipt)"
 fi
+if [[ $install_state == "installing" ]]; then
+  since_plain="$(printf '%s' "$install_since" | jq -r '. // "?"')"
+  add_verdict "engine install: in flight since $since_plain (marker $marker)"
+elif [[ $install_state == "failed" ]]; then
+  err_plain="$(printf '%s' "$install_error" | jq -r '. // "no error recorded"')"
+  add_verdict "engine install: FAILED — $err_plain"
+fi
+if [[ $kernel_state == "installing" ]]; then
+  ksince_plain="$(printf '%s' "$kernel_since" | jq -r '. // "?"')"
+  add_verdict "kernel lane install: in flight since $ksince_plain (marker $kernel_marker)"
+elif [[ $kernel_state == "failed" ]]; then
+  kerr_plain="$(printf '%s' "$kernel_error" | jq -r '. // "no error recorded"')"
+  add_verdict "kernel lane install: FAILED — $kerr_plain"
+fi
 if [[ -d $state_dir/runs ]]; then
   while IFS= read -r rf; do
     line="$(jq -r '"run \(.subcommand // "?"): \(if .ok then "ok (\(.ms // 0) ms)" else "FAILED — \(.error // "forma run failed")" end)"' "$rf" 2>/dev/null || echo '')"
@@ -324,7 +397,14 @@ jq -n \
   --arg stateDir "$state_dir" \
   --argjson fpTotal "${fp_total:-null}" \
   --argjson fpReceipt "${fp_receipt:-null}" \
+  --argjson fpMarker "${fp_marker:-null}" \
+  --argjson fpFailure "${fp_failure:-null}" \
+  --arg installState "$install_state" \
+  --argjson installSince "$install_since" \
+  --argjson installError "$install_error" \
   --argjson fpKernelReceipt "${fp_kernel_receipt:-null}" \
+  --argjson fpKernelMarker "${fp_kernel_marker:-null}" \
+  --argjson fpKernelFailure "${fp_kernel_failure:-null}" \
   --argjson fpKernelSrc "${fp_kernel_src:-null}" \
   --argjson kernelInstalled "$kernel_installed" \
   --argjson kernelPinInstalled "$kernel_pin_installed" \
@@ -332,6 +412,9 @@ jq -n \
   --argjson kernelPinCurrent "$kernel_pin_current" \
   --argjson kernelCrateVersion "$kernel_crate_version" \
   --argjson kernelBuiltAt "$kernel_built_at" \
+  --arg kernelState "$kernel_state" \
+  --argjson kernelSince "$kernel_since" \
+  --argjson kernelError "$kernel_error" \
   --argjson fpRuns "${fp_runs:-null}" \
   --argjson fpThread "${fp_thread:-null}" \
   --argjson fpBackups "${fp_backups:-null}" \
@@ -350,12 +433,16 @@ jq -n \
               remedy: $tessRemedy, log: $tessLog},
     install: {installed: $installed, pin: $pinInstalled,
               pinTarget: $pinTarget, pinCurrent: $pinCurrent,
-              version: $version, builtAt: $builtAt, binDir: $binDir},
+              version: $version, builtAt: $builtAt, binDir: $binDir,
+              state: $installState, since: $installSince,
+              error: $installError},
     kernel: {installed: $kernelInstalled, pin: $kernelPinInstalled,
              pinTarget: $kernelPinTarget,
              pinCurrent: $kernelPinCurrent,
              crateVersion: $kernelCrateVersion,
-             builtAt: $kernelBuiltAt},
+             builtAt: $kernelBuiltAt,
+             state: $kernelState, since: $kernelSince,
+             error: $kernelError},
     server: $server,
     gpu: {nvidiaSmi: $nvidiaSmi, name: $gpuName, driver: $gpuDriver,
           cudaToolkit: $cudaToolkit,
@@ -368,7 +455,11 @@ jq -n \
                 entries: {installReceipt: $fpReceipt, runs: $fpRuns,
                           chatThread: $fpThread, backups: $fpBackups,
                           uiState: $fpUiState,
+                          installMarker: $fpMarker,
+                          installFailure: $fpFailure,
                           kernelReceipt: $fpKernelReceipt,
+                          kernelMarker: $fpKernelMarker,
+                          kernelFailure: $fpKernelFailure,
                           kernelSrc: $fpKernelSrc}},
     records: {chatThread: $threadCount, runReceipts: $receiptCount},
     verdicts: $verdicts}'

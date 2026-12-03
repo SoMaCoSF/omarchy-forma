@@ -293,6 +293,89 @@ class KernelInstallTests(unittest.TestCase):
         self.assertIn("refusing to build an unpinned kernel",
                       result["error"])
 
+    # --- the kernel install state as data (marker pair) ---
+
+    def _probe(self):
+        probe = subprocess.run(
+            [os.path.join(BIN, "forma-probe")],
+            capture_output=True, text=True, env=self.env, timeout=30)
+        return json.loads(probe.stdout)
+
+    def _write_state_file(self, name, obj):
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(os.path.join(self.state_dir, name), "w") as fh:
+            json.dump(obj, fh)
+
+    def test_install_success_clears_marker_and_failure(self):
+        proc, result = self._install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(result["ok"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-failed.json")))
+        kernel = self._probe()["kernel"]
+        self.assertEqual(kernel["state"], "installed")
+        receipt = json.load(open(os.path.join(
+            self.state_dir, "kernel-install.json")))
+        self.assertEqual(kernel["since"], receipt["builtAt"])
+        self.assertIsNone(kernel["error"])
+
+    def test_install_refusal_before_marker_persists_nothing(self):
+        # The unpinned-lock refusal lands BEFORE the marker
+        # is written (the pin is verified before the act
+        # starts): no marker, no failure record — the state
+        # stays absent, and the refusal is stdout-only.
+        crate = os.path.join(self.tmp.name, "crate")
+        shutil.copytree(os.path.join(PLUGIN, "kernel-lane"), crate)
+        lock = os.path.join(crate, "Cargo.lock")
+        text = open(lock).read().replace(
+            KERNEL_PIN, "0000000000000000000000000000000000000000")
+        open(lock, "w").write(text)
+        proc, result = self._install({"FORMA_KERNEL_SRC": crate})
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-failed.json")))
+        self.assertEqual(self._probe()["kernel"]["state"], "absent")
+
+    def test_install_failure_after_marker_persists_record(self):
+        # A bridge that derives the wrong volume fails the
+        # smoke AFTER the marker landed: the failure converts
+        # into the persisted record the probe then reports.
+        bad_bridge = os.path.join(self.tmp.name, "bad-bridge")
+        with open(bad_bridge, "w") as fh:
+            fh.write("#!/bin/bash\n"
+                     "echo '{\"ok\":true,\"volume\":2.0,"
+                     "\"kernel\":{\"version\":\"3.0.1\"}}'\n")
+        os.chmod(bad_bridge, 0o755)
+        proc, result = self._install({"FAKE_BRIDGE_SRC": bad_bridge})
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("does not derive a unit box", result["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-inflight.json")))
+        record = json.load(open(os.path.join(
+            self.state_dir, "kernel-install-failed.json")))
+        self.assertEqual(record["pin"], KERNEL_PIN)
+        self.assertIn("does not derive a unit box", record["error"])
+        self.assertTrue(record["failedAt"])
+        kernel = self._probe()["kernel"]
+        self.assertEqual(kernel["state"], "failed")
+        self.assertEqual(kernel["since"], record["failedAt"])
+        self.assertEqual(kernel["error"], record["error"])
+
+    def test_probe_kernel_state_installing(self):
+        self._write_state_file("kernel-install-inflight.json", {
+            "startedAt": "2026-12-03T04:00:00-08:00",
+            "pin": KERNEL_PIN, "pid": 4242, "act": "kernel"})
+        kernel = self._probe()["kernel"]
+        self.assertEqual(kernel["state"], "installing")
+        self.assertEqual(kernel["since"],
+                         "2026-12-03T04:00:00-08:00")
+        self.assertIsNone(kernel["error"])
+        self.assertFalse(kernel["installed"])
+
     def test_probe_fresh_state_kernel_absent(self):
         probe = subprocess.run(
             [os.path.join(BIN, "forma-probe")],

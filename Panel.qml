@@ -308,6 +308,7 @@ Item {
 
   function install() {
     if (installProcess.running) return
+    installProcess.command = [root.installPath]
     showResult("installing forma at the pinned commit — the first cargo build takes minutes; progress is in the plugin's install log surface (stderr), the result lands here", false)
     installProcess.running = true
   }

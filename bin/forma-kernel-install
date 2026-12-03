@@ -21,6 +21,15 @@
 # Seams (tests only, like FORMA_REPO_URL / FORMA_PIN):
 #   FORMA_KERNEL_SRC  — build this crate dir instead of the
 #                       one shipped in the repo.
+#
+# The install STATE is data, same discipline as
+# bin/forma-install: an in-flight marker
+# (kernel-install-inflight.json: {startedAt, pin, pid, act})
+# written BEFORE the build starts, removed as the success
+# receipt lands, and converted on ANY failure into a
+# persisted failure record (kernel-install-failed.json:
+# {failedAt, pin, error}) that stays until the next kernel
+# install act starts. bin/forma-probe reads these files.
 
 set -u
 
@@ -34,8 +43,23 @@ state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/form
 src_dir="$state_dir/kernel-src"
 bin_dir="$state_dir/bin"
 receipt="$state_dir/kernel-install.json"
+marker="$state_dir/kernel-install-inflight.json"
+failure="$state_dir/kernel-install-failed.json"
 
 fail() {
+  # Convert this run's in-flight marker into the persisted
+  # failure record (see bin/forma-install for the contract).
+  # A failure before the marker exists stays stdout-only.
+  if [[ -f $marker ]]; then
+    failed_at="$(date -Iseconds)"
+    jq -n \
+      --arg failedAt "$failed_at" \
+      --arg pin "$KERNEL_PIN" \
+      --arg e "$1" \
+      '{failedAt: $failedAt, pin: $pin, error: $e}' \
+      > "$failure" 2>/dev/null || true
+    rm -f "$marker"
+  fi
   jq -n --arg e "$1" '{ok: false, error: $e}'
   exit 1
 }
@@ -53,6 +77,19 @@ lock_rev="$(grep -A2 'name = "opengeometry"' "$crate_src/Cargo.lock" \
   || fail "kernel-lane/Cargo.lock pins opengeometry at '${lock_rev:-unknown}', not $KERNEL_PIN — refusing to build an unpinned kernel"
 
 mkdir -p "$state_dir" "$bin_dir"
+
+# A new install act supersedes the last act's failure
+# record, and the in-flight marker lands BEFORE the build
+# starts — the state another surface reads while it runs.
+rm -f "$failure"
+started_at="$(date -Iseconds)"
+jq -n \
+  --arg startedAt "$started_at" \
+  --arg pin "$KERNEL_PIN" \
+  --argjson pid "$$" \
+  '{startedAt: $startedAt, pin: $pin, pid: $pid, act: "kernel"}' \
+  > "$marker" \
+  || fail "could not write the kernel install marker at $marker — the state dir is not writable"
 
 echo "forma-kernel-install: copying the bridge crate into $src_dir" >&2
 rm -rf "$src_dir"
@@ -103,6 +140,9 @@ jq -n \
     builtAt: $builtAt, binDir: $binDir, license: $license,
     binaries: ["forma-og-bridge"]}' \
   > "$receipt"
+
+# The receipt landed: the in-flight marker's act is over.
+rm -f "$marker"
 
 jq -n \
   --arg pin "$KERNEL_PIN" \

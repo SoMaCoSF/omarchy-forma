@@ -82,6 +82,32 @@ Item {
   readonly property string binDir: install && install.binDir
     ? String(install.binDir) : ""
 
+  // The install STATE as data (the probe's install.state,
+  // read from bin/forma-install's marker/failure/receipt
+  // files): "absent" | "installing" | "installed" |
+  // "failed", with since (the state's own timestamp) and
+  // error (the failure record's line). This is what lets a
+  // reopened panel show an install another instance — or a
+  // terminal — started: the state is a file fact, not this
+  // instance's memory. "" until the first probe lands.
+  readonly property string installState: install && install.state
+    ? String(install.state) : ""
+  readonly property bool installInFlight: installState === "installing"
+  readonly property bool installFailed: installState === "failed"
+  readonly property string installSince: install && install.since
+    ? String(install.since) : ""
+  readonly property string installError: install && install.error
+    ? String(install.error) : ""
+
+  // The kernel lane's install state, same discipline.
+  readonly property var kernel: status && status.kernel ? status.kernel : null
+  readonly property string kernelState: kernel && kernel.state
+    ? String(kernel.state) : ""
+  readonly property string kernelSince: kernel && kernel.since
+    ? String(kernel.since) : ""
+  readonly property string kernelError: kernel && kernel.error
+    ? String(kernel.error) : ""
+
   readonly property var server: status && status.server ? status.server : null
   readonly property bool serverRunning: !!(server && server.running)
   readonly property var serverHealth: server && server.health ? server.health : null

@@ -18,6 +18,18 @@
 #   {"ok":true,"pin":"...","version":"forma 0.4.0","binDir":"..."}
 #   {"ok":false,"error":"..."}
 # Exit code mirrors ok.
+#
+# The install STATE is data, not a panel string: this verb
+# writes an in-flight marker (install-inflight.json:
+# {startedAt, pin, pid, act}) BEFORE the clone/build starts,
+# removes it as the success receipt lands, and on ANY failure
+# converts it into a persisted failure record
+# (install-failed.json: {failedAt, pin, error}) that stays
+# until the next install act starts. bin/forma-probe reads
+# these files, so any surface (the panel after a reopen,
+# Preflight) can read the state — before this, a failed
+# build persisted nothing and an in-flight build existed
+# only as an in-memory banner in one panel instance.
 
 set -u
 
@@ -28,8 +40,26 @@ state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/form
 src_dir="$state_dir/src"
 bin_dir="$state_dir/bin"
 receipt="$state_dir/install.json"
+marker="$state_dir/install-inflight.json"
+failure="$state_dir/install-failed.json"
 
 fail() {
+  # The failure is a persisted record, not just a stdout
+  # line: convert the in-flight marker (when this run wrote
+  # one) into the failure record that stays until the next
+  # install act starts. A failure before the marker exists
+  # (no jq, no git, no cargo, state dir unusable) has no
+  # state dir to persist into and stays stdout-only.
+  if [[ -f $marker ]]; then
+    failed_at="$(date -Iseconds)"
+    jq -n \
+      --arg failedAt "$failed_at" \
+      --arg pin "$PIN" \
+      --arg e "$1" \
+      '{failedAt: $failedAt, pin: $pin, error: $e}' \
+      > "$failure" 2>/dev/null || true
+    rm -f "$marker"
+  fi
   jq -n --arg e "$1" '{ok: false, error: $e}'
   exit 1
 }
@@ -39,6 +69,20 @@ command -v git >/dev/null 2>&1 || fail "git not found on PATH — forma is insta
 command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH — forma is a Rust workspace; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
 
 mkdir -p "$state_dir" "$bin_dir"
+
+# A new install act supersedes the last act's failure
+# record, and the in-flight marker lands BEFORE the
+# clone/build starts — the state another surface reads
+# while this build runs.
+rm -f "$failure"
+started_at="$(date -Iseconds)"
+jq -n \
+  --arg startedAt "$started_at" \
+  --arg pin "$PIN" \
+  --argjson pid "$$" \
+  '{startedAt: $startedAt, pin: $pin, pid: $pid, act: "engine"}' \
+  > "$marker" \
+  || fail "could not write the install marker at $marker — the state dir is not writable"
 
 if [[ -d $src_dir/.git ]]; then
   current_remote="$(git -C "$src_dir" remote get-url origin 2>/dev/null || echo '')"
@@ -84,6 +128,9 @@ jq -n \
   '{pin: $pin, repo: $repo, version: $version, builtAt: $builtAt,
     binDir: $binDir, binaries: ["forma", "forma-mcp", "forma-server"]}' \
   > "$receipt"
+
+# The receipt landed: the in-flight marker's act is over.
+rm -f "$marker"
 
 jq -n \
   --arg pin "$PIN" \
