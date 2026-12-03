@@ -1590,3 +1590,44 @@ surface that made it.
   Panel.qml's root, the stub verb's argv asserted on
   disk with the stored script inside it; a scriptless
   row actuates nothing.
+
+## The visual pass — v0.5.4 (2026-12-03)
+
+Panel-details item 3 (founder, 2026-12-03 ~05:28 PT:
+"we can make the panel a lot prettier"). LCARS-HEX
+grammar under the standing visual law, LOOKS ONLY:
+no control, binding, or behavior changed — the suite
+pins the panel's function and Process inventories
+identical to the pre-paint bytes (tests/
+test_forma_visual.py), and the whole fleet suite
+re-ran green on the painted tree.
+
+- One shared hex mark (component HexMark, a drawn
+  hexagon): seated beside every tab on the rail and in
+  every section label. Gold #C9A227 ONLY where gold is
+  lawful — the active tab's seat (selected) and the
+  header hex (live, pre-existing); section labels are
+  matte by construction (active: false). The pass added
+  no other gold site; the suite counts the literal's
+  occurrences (the fourth is the chat proposal's
+  pending marker — in-flight gold, pre-existing, the
+  chat crew's).
+- Every section (18 GroupBoxes) carries a subdued dark
+  matte surface (#12181d, border #2a3238) under a
+  hex-headed label; the GroupBox title properties stay
+  — the label is their painted form.
+- Mono for data: the run output and the preview
+  verdict join the script editor, the artifacts, and
+  the history rows in monospace; prose stays
+  proportional.
+- Evidence: rig renders of every tab + the preview
+  window, before (v0.5.3 bytes) and after, produced by
+  tests/qml_tab_render.py against a fixture install +
+  receipts and READ before shipping — every tab
+  renders the same content and controls with the motif
+  carried; no tab renders worse. Archived at
+  qml-rig/renders/forma-0.5.3-before-*.png and
+  forma-0.5.4-after-*.png. The rig's stub Controls
+  chrome (light buttons) is the rig's theme, not the
+  panel's paint; the shell's real rendering stays
+  UNVERIFIED until the founder's box, as every wave.

@@ -108,6 +108,49 @@ Item {
   property bool runImageError: false
   property int runImageNonce: 0
   property bool runFinished: false
+
+  // Section paint (panel-details item 3, LCARS-HEX): a hex
+  // seat drawn once, used at two sizes of emphasis — the
+  // tab rail (gold ONLY on the active tab: selected is one
+  // of the two states gold may mark) and the section
+  // labels (always matte: a header is neither live nor
+  // selected). Paint only — this component carries no
+  // behavior, and neither do the labels built from it.
+  component HexMark: Canvas {
+    property bool active: false
+    width: 16
+    height: 16
+    onActiveChanged: requestPaint()
+    onPaint: {
+      var ctx = getContext("2d")
+      ctx.reset()
+      var w = width, h = height, cx = w / 2, cy = h / 2
+      var r = Math.min(w, h) / 2 - 1
+      ctx.beginPath()
+      for (var i = 0; i < 6; i++) {
+        var a = Math.PI / 3 * i - Math.PI / 2
+        var x = cx + r * Math.cos(a), y = cy + r * Math.sin(a)
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+      }
+      ctx.closePath()
+      ctx.fillStyle = active ? "#C9A227" : "#232b31"
+      ctx.fill()
+      ctx.strokeStyle = active ? "#C9A227" : "#46525b"
+      ctx.lineWidth = 1
+      ctx.stroke()
+    }
+  }
+
+  component SectionLabel: RowLayout {
+    property string text: ""
+    spacing: 6
+    HexMark { active: false }
+    Text {
+      text: parent.text
+      color: Color.foreground
+      font.pixelSize: Style.font.body
+    }
+  }
   // The chat thread's image nonce (v0.5.0): an assembly
   // note's render shows inline in the thread under the
   // same cache discipline as the SEE block — the source
@@ -1119,13 +1162,23 @@ Item {
           width: parent.width
           spacing: Style.space(10)
 
-          Text {
+          RowLayout {
             Layout.fillWidth: true
-            text: root.previewTitle
-            color: Color.foreground
-            font.pixelSize: Style.font.title || Style.font.body
-            font.bold: true
-            wrapMode: Text.Wrap
+            spacing: 8
+
+            HexMark {
+              active: false
+              Layout.alignment: Qt.AlignVCenter
+            }
+
+            Text {
+              Layout.fillWidth: true
+              text: root.previewTitle
+              color: Color.foreground
+              font.pixelSize: Style.font.title || Style.font.body
+              font.bold: true
+              wrapMode: Text.Wrap
+            }
           }
 
           Rectangle {
@@ -1176,6 +1229,7 @@ Item {
             text: root.previewVerdict
             color: Color.foreground
             font.pixelSize: Style.font.body
+            font.family: "monospace"
             wrapMode: Text.Wrap
           }
 
@@ -1358,10 +1412,19 @@ Item {
                 { tabId: "docs", label: "Docs" }
               ]
 
-              Button {
-                text: modelData.label
-                highlighted: root.activeTab === modelData.tabId
-                onClicked: root.setTab(modelData.tabId)
+              RowLayout {
+                spacing: 4
+
+                HexMark {
+                  active: root.activeTab === modelData.tabId
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Button {
+                  text: modelData.label
+                  highlighted: root.activeTab === modelData.tabId
+                  onClicked: root.setTab(modelData.tabId)
+                }
               }
             }
 
@@ -1382,6 +1445,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Forma is installing"
+            label: SectionLabel { text: "Forma is installing" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
               && probe.status !== null && probe.installInFlight
 
@@ -1410,6 +1475,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Forma install failed"
+            label: SectionLabel { text: "Forma install failed" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
               && probe.status !== null && probe.installFailed
 
@@ -1439,6 +1506,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Forma is not installed"
+            label: SectionLabel { text: "Forma is not installed" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
               && probe.status !== null && !probe.installed
               && !probe.installInFlight && !probe.installFailed
@@ -1472,6 +1541,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Install is off the pin"
+            label: SectionLabel { text: "Install is off the pin" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
               && probe.installed && !probe.pinCurrent
 
@@ -1500,6 +1571,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Status"
+            label: SectionLabel { text: "Status" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server" && probe.installed
 
             ColumnLayout {
@@ -1557,6 +1630,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "GPU / CUDA (status only)"
+            label: SectionLabel { text: "GPU / CUDA (status only)" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
 
             ColumnLayout {
@@ -1602,6 +1677,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "forma-server (HTTP worker)"
+            label: SectionLabel { text: "forma-server (HTTP worker)" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
 
             ColumnLayout {
@@ -1661,6 +1738,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Run a script"
+            label: SectionLabel { text: "Run a script" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "script"
 
             ColumnLayout {
@@ -1723,6 +1802,7 @@ Item {
               TextEdit {
                 Layout.fillWidth: true
                 visible: root.runSummary !== ""
+                font.family: "monospace"
                 text: root.runSummary
                 readOnly: true
                 selectByMouse: true
@@ -1826,6 +1906,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Previous runs"
+            label: SectionLabel { text: "Previous runs" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "script"
 
             ColumnLayout {
@@ -1907,6 +1989,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Chat — this surface, with the local model"
+            label: SectionLabel { text: "Chat — this surface, with the local model" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "chat"
 
             ColumnLayout {
@@ -2351,6 +2435,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Settings"
+            label: SectionLabel { text: "Settings" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "server"
 
             ColumnLayout {
@@ -2560,6 +2646,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Identity — this panel"
+            label: SectionLabel { text: "Identity — this panel" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2597,6 +2685,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Plugin update — this panel, not the engine"
+            label: SectionLabel { text: "Plugin update — this panel, not the engine" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2661,6 +2751,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Health — what this panel owns"
+            label: SectionLabel { text: "Health — what this panel owns" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2714,6 +2806,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "State footprint"
+            label: SectionLabel { text: "State footprint" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2757,6 +2851,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Records this surface has written"
+            label: SectionLabel { text: "Records this surface has written" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2786,6 +2882,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Last verdicts"
+            label: SectionLabel { text: "Last verdicts" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "state"
 
             ColumnLayout {
@@ -2820,6 +2918,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Docs — shipped with this panel"
+            label: SectionLabel { text: "Docs — shipped with this panel" }
+            background: Rectangle { color: "#12181d"; radius: Style.cornerRadius; border.color: "#2a3238"; border.width: 1 }
             visible: root.activeTab === "docs"
 
             ColumnLayout {
