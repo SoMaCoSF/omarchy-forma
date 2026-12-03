@@ -18,6 +18,18 @@
 #   {"ok":false,"error":"..."}
 # Exit code mirrors ok.
 #
+# THE ANSWER CONTRACT (same as bin/forma-install): that
+# object is printed COMPACT, on ONE line, as the LAST line
+# on stdout, on EVERY exit path — a prerequisite refusal, a
+# build failure, or the EXIT trap's fallback when the verb
+# dies any other way (a signal, an unguarded death), naming
+# the stage it died in. Consumers parse exactly that last
+# line; a silent exit, a non-JSON last line, or a
+# pretty-printed object (whose last line is its closing
+# brace) leaves them reporting "did not answer readably"
+# and the operator learns nothing. Stdout answers are
+# jq -c, always; the state FILES stay pretty, parsed whole.
+#
 # Seams (tests only, like FORMA_REPO_URL / FORMA_PIN):
 #   FORMA_KERNEL_SRC  — build this crate dir instead of the
 #                       one shipped in the repo.
@@ -46,10 +58,15 @@ receipt="$state_dir/kernel-install.json"
 marker="$state_dir/kernel-install-inflight.json"
 failure="$state_dir/kernel-install-failed.json"
 
-fail() {
+# --- the answer machinery (see bin/forma-install) ------------
+
+ANSWERED=0
+STAGE="startup"
+
+persist_failure() {
   # Convert this run's in-flight marker into the persisted
-  # failure record (see bin/forma-install for the contract).
-  # A failure before the marker exists stays stdout-only.
+  # failure record. A failure before the marker exists
+  # (no jq, no cargo, an unpinned lock) stays stdout-only.
   if [[ -f $marker ]]; then
     failed_at="$(date -Iseconds)"
     jq -n \
@@ -60,27 +77,115 @@ fail() {
       > "$failure" 2>/dev/null || true
     rm -f "$marker"
   fi
-  jq -n --arg e "$1" '{ok: false, error: $e}'
+}
+
+fail() {
+  persist_failure "$1"
+  jq -cn --arg e "$1" '{ok: false, error: $e}'
+  ANSWERED=1
   exit 1
 }
 
-command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; exit 1; }
-command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH — the kernel lane is a Rust crate wrapping the OpenGeometry kernel; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
+answer_on_exit() {
+  local rc=$?
+  trap - EXIT TERM INT
+  if [[ $ANSWERED != 1 ]]; then
+    local msg="forma-kernel-install stopped before it could answer (exit $rc, during: $STAGE)"
+    persist_failure "$msg"
+    jq -cn --arg e "$msg" '{ok: false, error: $e}' 2>/dev/null \
+      || printf '{"ok":false,"error":"forma-kernel-install stopped before it could answer"}\n'
+  fi
+  exit $rc
+}
+trap answer_on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+STAGE="checking prerequisites (jq)"
+command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; ANSWERED=1; exit 1; }
+
+# --- the toolchain resolution (see bin/forma-install) --------
+# PATH, then $CARGO_HOME/bin, then ~/.cargo/bin — the way
+# Preflight's rust-toolchain probe resolves, so a toolchain
+# standing in the rustup home is found by a shell that never
+# sourced ~/.cargo/env. A refusal names the routes searched.
+
+STAGE="resolving the Rust toolchain (cargo, rustc)"
+CARGO_BIN=""
+RUSTC_BIN=""
+CARGO_VIA=""
+RUSTC_VIA=""
+routes_searched="PATH"
+[[ -n ${CARGO_HOME:-} ]] && routes_searched="$routes_searched, $CARGO_HOME/bin"
+if [[ ${CARGO_HOME:-} != "$HOME/.cargo" ]]; then
+  routes_searched="$routes_searched, $HOME/.cargo/bin"
+fi
+resolve_tool() {
+  # $1 = the binary's name; sets RESOLVED (its path or
+  # nothing) and RESOLVED_VIA ("path" or "home").
+  RESOLVED=""
+  RESOLVED_VIA=""
+  local cand
+  if cand="$(command -v "$1" 2>/dev/null)" && [[ -n $cand ]]; then
+    RESOLVED="$cand"
+    RESOLVED_VIA="path"
+  elif [[ -n ${CARGO_HOME:-} && -x "$CARGO_HOME/bin/$1" ]]; then
+    RESOLVED="$CARGO_HOME/bin/$1"
+    RESOLVED_VIA="home"
+  elif [[ -x "$HOME/.cargo/bin/$1" ]]; then
+    RESOLVED="$HOME/.cargo/bin/$1"
+    RESOLVED_VIA="home"
+  fi
+}
+resolve_tool cargo
+CARGO_BIN="$RESOLVED"
+CARGO_VIA="$RESOLVED_VIA"
+resolve_tool rustc
+RUSTC_BIN="$RESOLVED"
+RUSTC_VIA="$RESOLVED_VIA"
+[[ -n $CARGO_BIN ]] \
+  || fail "cargo not found — searched: $routes_searched. The kernel lane is a Rust crate wrapping the OpenGeometry kernel; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
+[[ -n $RUSTC_BIN ]] \
+  || fail "rustc not found — searched: $routes_searched. Cargo drives rustc, so a toolchain with cargo but no rustc cannot build the kernel lane; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
+# The build runs the RESOLVED pair, never a fresh lookup:
+# "$CARGO_BIN" is the cargo that runs, $RUSTC pins the rustc
+# cargo drives (cargo honors $RUSTC over PATH). A dir that
+# supplied a tool from off PATH additionally goes on PATH,
+# so build scripts shelling out to cargo/rustc by name find
+# the same toolchain. (Prepending unconditionally would be
+# a bug: on a box whose PATH cargo is a fake or a distro
+# build while a real rustc stands in the rustup home, the
+# home's cargo would shadow the resolved one.)
+if [[ $CARGO_VIA == home || $RUSTC_VIA == home ]]; then
+  for tool_dir in "$(dirname "$CARGO_BIN")" "$(dirname "$RUSTC_BIN")"; do
+    if [[ :$PATH: != *":$tool_dir:"* ]]; then
+      PATH="$tool_dir:$PATH"
+    fi
+  done
+  export PATH
+fi
+export RUSTC="$RUSTC_BIN"
+
+STAGE="checking the kernel-lane crate"
 [[ -f $crate_src/Cargo.toml && -f $crate_src/Cargo.lock ]] \
   || fail "kernel-lane crate not found at $crate_src (Cargo.toml / Cargo.lock missing) — the plugin tree is incomplete"
 
 # The pin is verified BEFORE the build, from the shipped lock:
 # the opengeometry entry must name the pinned rev.
+STAGE="verifying the kernel pin in the shipped lock"
 lock_rev="$(grep -A2 'name = "opengeometry"' "$crate_src/Cargo.lock" \
   | grep -o 'rev=[0-9a-f]*' | head -n 1 | cut -d= -f2)"
 [[ $lock_rev == "$KERNEL_PIN" ]] \
   || fail "kernel-lane/Cargo.lock pins opengeometry at '${lock_rev:-unknown}', not $KERNEL_PIN — refusing to build an unpinned kernel"
 
-mkdir -p "$state_dir" "$bin_dir"
+STAGE="preparing the state dir"
+mkdir -p "$state_dir" "$bin_dir" \
+  || fail "could not create the state dir at $state_dir — check the permissions on its parent"
 
 # A new install act supersedes the last act's failure
 # record, and the in-flight marker lands BEFORE the build
 # starts — the state another surface reads while it runs.
+STAGE="writing the kernel install marker"
 rm -f "$failure"
 started_at="$(date -Iseconds)"
 jq -n \
@@ -92,13 +197,17 @@ jq -n \
   || fail "could not write the kernel install marker at $marker — the state dir is not writable"
 
 echo "forma-kernel-install: copying the bridge crate into $src_dir" >&2
-rm -rf "$src_dir"
-mkdir -p "$src_dir"
+STAGE="copying the bridge crate into $src_dir"
+rm -rf "$src_dir" \
+  || fail "could not clear the previous kernel build tree at $src_dir — the install is unchanged"
+mkdir -p "$src_dir" \
+  || fail "could not create the kernel build tree at $src_dir"
 cp -r "$crate_src/." "$src_dir/" \
   || fail "could not copy the bridge crate into $src_dir"
 
 echo "forma-kernel-install: building forma-og-bridge (cargo build --release; the kernel's first build takes minutes)" >&2
-if ! (cd "$src_dir" && cargo build --release) >&2; then
+STAGE="building forma-og-bridge with cargo"
+if ! (cd "$src_dir" && "$CARGO_BIN" build --release) >&2; then
   fail "cargo build failed — see the build output above; the previous kernel-lane install (if any) is untouched"
 fi
 
@@ -108,22 +217,28 @@ bridge="$src_dir/target/release/forma-og-bridge"
 
 # The built tree's lock must still name the pin (a build that
 # re-resolved the dependency is not the pinned kernel).
+STAGE="verifying the built tree's lock"
 built_rev="$(grep -A2 'name = "opengeometry"' "$src_dir/Cargo.lock" \
   | grep -o 'rev=[0-9a-f]*' | head -n 1 | cut -d= -f2)"
 [[ $built_rev == "$KERNEL_PIN" ]] \
   || fail "the built tree's Cargo.lock names opengeometry rev '${built_rev:-unknown}', not the pin $KERNEL_PIN — refusing the build"
 
-cp "$bridge" "$bin_dir/forma-og-bridge"
-chmod +x "$bin_dir/forma-og-bridge"
+STAGE="copying the built bridge into $bin_dir"
+cp "$bridge" "$bin_dir/forma-og-bridge" \
+  || fail "the build produced forma-og-bridge but copying it into $bin_dir failed — the previous kernel-lane install (if any) is untouched; check the state dir's permissions and free space"
+chmod +x "$bin_dir/forma-og-bridge" \
+  || fail "copied forma-og-bridge into $bin_dir but could not mark it executable — the install is incomplete"
 
 # Smoke: a unit box must derive to volume 1.0 through the real
 # kernel before this install calls itself done.
+STAGE="smoke-testing the installed bridge"
 smoke="$(printf '{"glb":null,"base":{"size":[1,1,1],"center":[0,0,0]},"ops":[]}' \
   | "$bin_dir/forma-og-bridge" 2>/dev/null || echo '')"
 smoke_ok="$(printf '%s' "$smoke" | jq -r 'if .ok == true and (.volume - 1.0 | fabs) < 1e-9 then "yes" else "no" end' 2>/dev/null || echo 'no')"
 [[ $smoke_ok == "yes" ]] \
   || fail "the installed bridge does not derive a unit box to volume 1.0 (smoke answer: ${smoke:-none}) — refusing to call this installed"
 
+STAGE="writing the kernel install receipt"
 crate_version="$(printf '%s' "$smoke" | jq -r '.kernel.version // "3.0.1"')"
 bridge_version="$(grep -m1 '^version' "$src_dir/Cargo.toml" | cut -d'"' -f2)"
 built_at="$(date -Iseconds)"
@@ -139,15 +254,17 @@ jq -n \
     crateVersion: $crateVersion, bridgeVersion: $bridgeVersion,
     builtAt: $builtAt, binDir: $binDir, license: $license,
     binaries: ["forma-og-bridge"]}' \
-  > "$receipt"
+  > "$receipt" \
+  || fail "could not write the kernel install receipt at $receipt — the build stands in $bin_dir but no receipt landed, so no surface would grade it installed"
 
 # The receipt landed: the in-flight marker's act is over.
 rm -f "$marker"
 
-jq -n \
+jq -cn \
   --arg pin "$KERNEL_PIN" \
   --arg crateVersion "$crate_version" \
   --arg bridgeVersion "$bridge_version" \
   --arg binDir "$bin_dir" \
   '{ok: true, pin: $pin, crateVersion: $crateVersion,
     bridgeVersion: $bridgeVersion, binDir: $binDir}'
+ANSWERED=1

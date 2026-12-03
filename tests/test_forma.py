@@ -18,10 +18,12 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -190,16 +192,238 @@ class InstallTests(EnvCase):
         result = self.install_ok()  # second run: fetch + checkout
         self.assertEqual(result["pin"], PIN)
 
-    def test_install_missing_cargo_is_honest(self):
+    def _bare_env(self):
+        """An env where the toolchain exists ONLY where the
+        test plants it: PATH carries the fake git and the
+        system dirs (guarded — a system cargo would defeat
+        the planting), HOME and CARGO_HOME point at empty
+        dirs the test owns, so the rustup-home routes the
+        verb searches are exactly the ones under test."""
+        gitbin = os.path.join(self.tmp.name, "gitbin")
+        os.makedirs(gitbin, exist_ok=True)
+        dst = os.path.join(gitbin, "git")
+        shutil.copy(os.path.join(FIXTURES, "fake-git"), dst)
+        os.chmod(dst, 0o755)
+        home = os.path.join(self.tmp.name, "bare-home")
+        cargo_home = os.path.join(self.tmp.name, "bare-cargo-home")
+        os.makedirs(home, exist_ok=True)
+        os.makedirs(cargo_home, exist_ok=True)
         env = dict(self.env)
-        env["PATH"] = os.environ["PATH"]  # no fake cargo; VM has none
-        if shutil.which("cargo", path=env["PATH"]):
-            self.skipTest("a real cargo is on PATH here")
+        env["PATH"] = gitbin + os.pathsep + "/usr/bin:/bin"
+        env["HOME"] = home
+        env["CARGO_HOME"] = cargo_home
+        return env, home, cargo_home
+
+    def _skip_if_system_tool(self, env, name):
+        if shutil.which(name, path=env["PATH"]):
+            self.skipTest("a real %s is on the bare PATH here"
+                          % name)
+
+    def test_install_missing_cargo_is_honest(self):
+        env, home, cargo_home = self._bare_env()
+        self._skip_if_system_tool(env, "cargo")
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 1)
+        # The answer contract: ONE line on stdout, and it is
+        # the JSON object — the fleet CLI parses exactly the
+        # last line, so a pretty-printed object (whose last
+        # line is its closing brace) reads as no answer.
+        self.assertNotIn("\n", out.stdout.strip())
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("cargo not found", result["error"])
+        # The refusal names the routes searched: the rustup
+        # home under CARGO_HOME and under HOME.
+        self.assertIn(os.path.join(cargo_home, "bin"),
+                      result["error"])
+        self.assertIn(os.path.join(home, ".cargo", "bin"),
+                      result["error"])
+        # A pre-marker refusal persists nothing (the probe's
+        # absent grading depends on it).
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-failed.json")))
+
+    def test_install_missing_rustc_is_named(self):
+        # Cargo stands (the fake, on PATH) but rustc stands
+        # nowhere: the refusal names rustc and the routes —
+        # cargo alone cannot build, and "cargo build failed"
+        # an hour later would be the opaque version of this.
+        env, home, cargo_home = self._bare_env()
+        env["PATH"] = self.toolbin + os.pathsep + "/usr/bin:/bin"
+        self._skip_if_system_tool(env, "rustc")
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("\n", out.stdout.strip())
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("rustc not found", result["error"])
+        self.assertIn(os.path.join(home, ".cargo", "bin"),
+                      result["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-failed.json")))
+
+    def test_install_missing_jq_answers_one_line(self):
+        # jq missing is the one refusal that cannot be built
+        # BY jq: it is a printf, and it still answers — one
+        # line, parseable, naming jq.
+        env = dict(self.env)
+        env["PATH"] = self.toolbin  # git + cargo fakes, no jq
+        if shutil.which("jq", path=env["PATH"]):
+            self.skipTest("jq is in the toolbin here")
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("\n", out.stdout.strip())
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("jq not found", result["error"])
+
+    def _plant_rustup_toolchain(self, bindir):
+        """A cargo + rustc pair standing in a rustup home's
+        bin dir, off PATH. The cargo wrapper records how
+        cargo and rustc resolve INSIDE the build it runs
+        (the verb must put the resolved dir on PATH), then
+        delegates to the fixture cargo."""
+        os.makedirs(bindir, exist_ok=True)
+        log = os.path.join(self.tmp.name, "resolve.log")
+        cargo = os.path.join(bindir, "cargo")
+        with open(cargo, "w") as fh:
+            fh.write(
+                "#!/bin/bash\n"
+                "{ command -v cargo; command -v rustc; } > \""
+                + log + "\"\n"
+                "exec \"" + os.path.join(FIXTURES, "fake-cargo")
+                + "\" \"$@\"\n")
+        os.chmod(cargo, 0o755)
+        rustc = os.path.join(bindir, "rustc")
+        with open(rustc, "w") as fh:
+            fh.write("#!/bin/bash\necho 'rustc 1.88.0 (fake)'\n")
+        os.chmod(rustc, 0o755)
+        return log
+
+    def test_install_cargo_resolved_from_rustup_home(self):
+        # The founder's box shape (2026-12-03): cargo exists
+        # in ~/.cargo/bin, the shell never sourced
+        # ~/.cargo/env, PATH has no cargo — and Preflight's
+        # probe grades the toolchain PRESENT from the same
+        # home. The verb resolves it the probe's way.
+        env, home, cargo_home = self._bare_env()
+        env.pop("CARGO_HOME", None)
+        bindir = os.path.join(home, ".cargo", "bin")
+        log = self._plant_rustup_toolchain(bindir)
+        self._skip_if_system_tool(env, "cargo")
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(json.loads(out.stdout)["ok"])
+        resolved = open(log).read().splitlines()
+        self.assertEqual(resolved[0], os.path.join(bindir, "cargo"))
+        self.assertEqual(resolved[1], os.path.join(bindir, "rustc"))
+
+    def test_install_cargo_resolved_from_cargo_home(self):
+        # The same resolution through $CARGO_HOME/bin, with
+        # HOME's own .cargo empty.
+        env, home, cargo_home = self._bare_env()
+        bindir = os.path.join(cargo_home, "bin")
+        log = self._plant_rustup_toolchain(bindir)
+        self._skip_if_system_tool(env, "cargo")
+        out = self.sh(os.path.join(BIN, "forma-install"), env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(json.loads(out.stdout)["ok"])
+        resolved = open(log).read().splitlines()
+        self.assertEqual(resolved[0], os.path.join(bindir, "cargo"))
+        self.assertEqual(resolved[1], os.path.join(bindir, "rustc"))
+
+    def test_install_killed_mid_build_answers_and_records(self):
+        # A verb killed mid-build (SIGTERM to its process
+        # group — the terminal case) still answers: the EXIT
+        # trap's fallback is the last stdout line, naming the
+        # stage, and the marker converts into the failure
+        # record with the same words. (SIGKILL cannot be
+        # trapped by any verb; that case is the caller's —
+        # the CLI carries the captured output tail instead.)
+        cargo = os.path.join(self.toolbin, "cargo")
+        with open(cargo, "w") as fh:
+            fh.write("#!/bin/bash\n"
+                     "touch \"$FORMA_STATE_DIR/building\"\n"
+                     "sleep 60\n")
+        os.chmod(cargo, 0o755)
+        proc = subprocess.Popen(
+            [os.path.join(BIN, "forma-install")], env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True)
+        sentinel = os.path.join(self.state_dir, "building")
+        deadline = time.time() + 15
+        while not os.path.exists(sentinel) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(sentinel),
+                        "the build never started")
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        out, _err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 143)
+        result = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(result["ok"])
+        self.assertIn("stopped before it could answer",
+                      result["error"])
+        self.assertIn("building forma with cargo", result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "install-failed.json")).read())
+        self.assertEqual(record["error"], result["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install.json")))
+
+    def test_install_receipt_write_failure_is_named(self):
+        # The receipt write is guarded like every other step:
+        # a receipt path that cannot be written (a directory
+        # squats on it) refuses by name instead of printing
+        # ok:true over a state no surface would grade
+        # installed.
+        self.install_ok()
+        receipt = os.path.join(self.state_dir, "install.json")
+        os.remove(receipt)
+        os.makedirs(receipt)
+        out = self.install()
+        self.assertEqual(out.returncode, 1)
+        result = json.loads(out.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("install receipt", result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "install-failed.json")).read())
+        self.assertIn("install receipt", record["error"])
+
+    def test_install_copy_failure_is_named(self):
+        # The copy step is guarded: a cp that fails on the
+        # state bin dir refuses by name (before this, the
+        # copy was unguarded — a failed copy over a standing
+        # binary would have sailed through the version check
+        # on the OLD binary and printed ok:true).
+        stubbin = os.path.join(self.tmp.name, "stubbin")
+        os.makedirs(stubbin)
+        stub = os.path.join(stubbin, "cp")
+        with open(stub, "w") as fh:
+            fh.write(
+                "#!/bin/bash\n"
+                "for a in \"$@\"; do\n"
+                "  case \"$a\" in */forma-state/bin/*)\n"
+                "    echo 'cp: stubbed copy failure' >&2; exit 1;;\n"
+                "  esac\n"
+                "done\n"
+                "exec /bin/cp \"$@\"\n")
+        os.chmod(stub, 0o755)
+        env = dict(self.env)
+        env["PATH"] = stubbin + os.pathsep + env["PATH"]
         out = self.sh(os.path.join(BIN, "forma-install"), env=env)
         self.assertEqual(out.returncode, 1)
         result = json.loads(out.stdout)
         self.assertFalse(result["ok"])
-        self.assertIn("cargo", result["error"])
+        self.assertIn("copying it into", result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "install-failed.json")).read())
+        self.assertIn("copying it into", record["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "install.json")))
 
     def test_install_wrong_remote_refused(self):
         self.install_ok()

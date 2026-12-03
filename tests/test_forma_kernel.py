@@ -18,9 +18,11 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -387,6 +389,130 @@ class KernelInstallTests(unittest.TestCase):
     def test_kernel_install_verb_executable(self):
         self.assertTrue(os.access(os.path.join(
             BIN, "forma-kernel-install"), os.X_OK))
+
+    # --- the answer contract + toolchain resolution ----------
+
+    def _bare_env(self):
+        """An env where the toolchain exists ONLY where the
+        test plants it: PATH is the bare system dirs, HOME
+        and CARGO_HOME point at empty dirs the test owns."""
+        home = os.path.join(self.tmp.name, "bare-home")
+        cargo_home = os.path.join(self.tmp.name, "bare-cargo-home")
+        os.makedirs(home, exist_ok=True)
+        os.makedirs(cargo_home, exist_ok=True)
+        env = dict(self.env)
+        env["PATH"] = "/usr/bin:/bin"
+        env["HOME"] = home
+        env["CARGO_HOME"] = cargo_home
+        return env, home, cargo_home
+
+    def _run_kernel_install(self, env):
+        return subprocess.run(
+            [os.path.join(BIN, "forma-kernel-install")],
+            capture_output=True, text=True, env=env, timeout=60)
+
+    def test_install_missing_cargo_names_routes(self):
+        env, home, cargo_home = self._bare_env()
+        if shutil.which("cargo", path=env["PATH"]):
+            self.skipTest("a real cargo is on the bare PATH here")
+        proc = self._run_kernel_install(env)
+        self.assertEqual(proc.returncode, 1)
+        # One line, and it is the object (the answer contract).
+        self.assertNotIn("\n", proc.stdout.strip())
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("cargo not found", result["error"])
+        self.assertIn(os.path.join(cargo_home, "bin"),
+                      result["error"])
+        self.assertIn(os.path.join(home, ".cargo", "bin"),
+                      result["error"])
+        # Pre-marker: nothing persisted, the state stays absent.
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-failed.json")))
+        self.assertEqual(self._probe()["kernel"]["state"],
+                         "absent")
+
+    def test_install_cargo_resolved_from_rustup_home(self):
+        # The probe's resolution, mirrored: cargo standing in
+        # ~/.cargo/bin (off PATH, no CARGO_HOME) is found and
+        # the kernel install completes through it.
+        env, home, cargo_home = self._bare_env()
+        env.pop("CARGO_HOME", None)
+        if shutil.which("cargo", path=env["PATH"]):
+            self.skipTest("a real cargo is on the bare PATH here")
+        bindir = os.path.join(home, ".cargo", "bin")
+        os.makedirs(bindir)
+        cargo = os.path.join(bindir, "cargo")
+        shutil.copy(os.path.join(FIXTURES, "fake-cargo-kernel"),
+                    cargo)
+        os.chmod(cargo, 0o755)
+        rustc = os.path.join(bindir, "rustc")
+        with open(rustc, "w") as fh:
+            fh.write("#!/bin/bash\necho 'rustc 1.88.0 (fake)'\n")
+        os.chmod(rustc, 0o755)
+        proc = self._run_kernel_install(env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertTrue(result["ok"])
+        self.assertTrue(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install.json")))
+
+    def test_install_killed_mid_build_answers_and_records(self):
+        # SIGTERM to the process group mid-build: the EXIT
+        # trap answers (one line, the stage named) and the
+        # marker converts into the kernel failure record.
+        cargo = os.path.join(self.toolbin, "cargo")
+        with open(cargo, "w") as fh:
+            fh.write("#!/bin/bash\n"
+                     "touch \"$FORMA_STATE_DIR/kbuilding\"\n"
+                     "sleep 60\n")
+        os.chmod(cargo, 0o755)
+        proc = subprocess.Popen(
+            [os.path.join(BIN, "forma-kernel-install")],
+            env=self.env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+            start_new_session=True)
+        sentinel = os.path.join(self.state_dir, "kbuilding")
+        deadline = time.time() + 15
+        while not os.path.exists(sentinel) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(sentinel),
+                        "the build never started")
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        out, _err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 143)
+        result = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(result["ok"])
+        self.assertIn("stopped before it could answer",
+                      result["error"])
+        self.assertIn("building forma-og-bridge with cargo",
+                      result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "kernel-install-failed.json")).read())
+        self.assertEqual(record["error"], result["error"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install-inflight.json")))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.state_dir, "kernel-install.json")))
+
+    def test_install_receipt_write_failure_is_named(self):
+        proc, result = self._install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(result["ok"])
+        receipt = os.path.join(self.state_dir,
+                               "kernel-install.json")
+        os.remove(receipt)
+        os.makedirs(receipt)
+        proc = self._run_kernel_install(self.env)
+        self.assertEqual(proc.returncode, 1)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("kernel install receipt", result["error"])
+        record = json.loads(open(os.path.join(
+            self.state_dir, "kernel-install-failed.json")).read())
+        self.assertIn("kernel install receipt", record["error"])
 
 
 if __name__ == "__main__":
