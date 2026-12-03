@@ -1223,3 +1223,37 @@ already current (0.4.4)"):
   clone (tallies in the ship commit).
 - QML rendering: UNVERIFIED until the founder's
   box, as every wave before.
+
+## Harness-kit adoption — v0.4.9 (2026-12-03)
+
+The fleet Test Harness Discipline (SOM-DOC-11070,
+founder standing order 2026-12-03 ~05:00 PT) lands its
+reference application here. The discipline's H2 rule —
+a press must provably reach its verb — was convicted
+on this panel (v0.4.7's second root: the Install button
+set running on a command-less Process), and until this
+version the suite's actuation evidence was the
+structural assertion that the binding text exists. That
+assertion is the floor, not the proof.
+
+- tests/test_harness_kit.py generalizes the install
+  actuation test onto the shared kit
+  (qml-rig/harness_kit.py): the floor through
+  kit.assert_command_bound; the proof through kit.drive
+  — the real Panel.qml loaded under the rig from a
+  fixture copy of this tree whose bin/forma-install is
+  a stub, install() invoked on the root, the stub's
+  side-effect file asserted on disk via
+  kit.assert_side_effect.
+- The negative control rides in the same file: a
+  fixture copy with the command binding stripped (the
+  pre-v0.4.7 shape) driven identically must actuate
+  NOTHING — no side effect. H6's pair, carried as a
+  test: absence on the broken shape, presence on the
+  shipped one.
+- No panel code changes in this version; the change is
+  the suite's evidence standard. Suite tallies and the
+  fresh-clone proof ride the ship commit.
+- QML rendering: UNVERIFIED until the founder's box,
+  as every wave before (H9 — rig proof stated as rig
+  proof).
