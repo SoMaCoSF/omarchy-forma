@@ -1307,5 +1307,291 @@ class ThreadToleranceTests(ChatEnvCase):
         self.assertEqual(result["records"][0]["prompt"], "hi")
 
 
+class UsageTessera(FakeTessera):
+    """The fake lane, reporting OpenAI-shaped usage on the
+    streaming path (a usage chunk ahead of [DONE])."""
+
+    usage_payload = {"prompt_tokens": 700,
+                     "completion_tokens": 300,
+                     "total_tokens": 1000}
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        FakeTessera.bodies.append(body)
+        if not body.get("stream"):
+            self._send_json({
+                "choices": [{"message": {"content": "ready"},
+                             "finish_reason": "stop"}],
+                "usage": dict(self.usage_payload)})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        chunk = {"choices": [{"delta": {"content": "ready"},
+                              "finish_reason": None}]}
+        self.wfile.write(("data: " + json.dumps(chunk)
+                          + "\n\n").encode("utf-8"))
+        usage_chunk = {"choices": [{"delta": {},
+                                    "finish_reason": "stop"}],
+                       "usage": dict(self.usage_payload)}
+        self.wfile.write(("data: " + json.dumps(usage_chunk)
+                          + "\n\n").encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+class InfomarchyUsageTests(LaneServerCase):
+    """The token tie-in (SOM-DOC-11071): a completed ask folds
+    its lane usage into the projection Infomarchy's collector
+    reads — <XDG_STATE_HOME>/omarchy/agents/usage/
+    somacomarchy-forma.json, normalizeUsage's shape — behind
+    the tracker's presence. Absent tracker: the ask is
+    unaffected and the skip is receipted on the record."""
+
+    handler = UsageTessera
+
+    def setUp(self):
+        super().setUp()
+        root = self.tmp.name
+        self.xdg_state = os.path.join(root, "xdg-state")
+        self.xdg_config = os.path.join(root, "xdg-config")
+        self.env["XDG_STATE_HOME"] = self.xdg_state
+        self.env["XDG_CONFIG_HOME"] = self.xdg_config
+        self.usage_file = os.path.join(
+            self.xdg_state, "omarchy", "agents", "usage",
+            "somacomarchy-forma.json")
+
+    def seat_tracker(self):
+        os.makedirs(os.path.join(
+            self.xdg_config, "omarchy", "plugins",
+            "nixfred.infomarchy"))
+
+    def ask(self, message):
+        return self.chat_events("ask", "--script",
+                                "flange = box(4, 2, 0.4)", message)
+
+    def projection(self):
+        with open(self.usage_file) as fh:
+            return json.load(fh)
+
+    def raw_last_record_body(self):
+        path = os.path.join(self.state_dir, "chat-thread.jsonl")
+        with open(path) as fh:
+            lines = [line for line in fh if line.strip()]
+        return json.loads(lines[-1])["body"]
+
+    def test_completed_ask_writes_the_projection(self):
+        self.seat_tracker()
+        events = self.ask("make the flange stronger")
+        done = events[-1]
+        self.assertEqual(done["event"], "done")
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertEqual(receipt["inputTokens"], 700)
+        self.assertEqual(receipt["outputTokens"], 300)
+        proj = self.projection()
+        self.assertEqual(proj["id"], "somacomarchy-forma")
+        self.assertEqual(proj["todayPrompts"], 1)
+        self.assertEqual(proj["totalPrompts"], 1)
+        self.assertEqual(proj["todayTotalTokens"], 1000)
+        self.assertEqual(proj["todayTokensByModel"],
+                         {"fake-model-1": 1000})
+        self.assertEqual(proj["modelUsage"], {"fake-model-1": {
+            "inputTokens": 700, "outputTokens": 300,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0}})
+        today = time.strftime("%Y-%m-%d", time.localtime())
+        self.assertEqual(proj["recentDays"],
+                         [{"date": today, "messageCount": 1000}])
+        # The receipt rides the persisted thread record too.
+        self.assertEqual(self.raw_last_record_body()["infomarchy"],
+                         receipt)
+
+    def test_asks_accumulate(self):
+        self.seat_tracker()
+        self.ask("one")
+        self.ask("two")
+        proj = self.projection()
+        self.assertEqual(proj["totalPrompts"], 2)
+        self.assertEqual(proj["todayTotalTokens"], 2000)
+        self.assertEqual(
+            proj["modelUsage"]["fake-model-1"]["inputTokens"], 1400)
+        self.assertEqual(
+            proj["modelUsage"]["fake-model-1"]["outputTokens"], 600)
+
+    def test_absent_tracker_skips_and_receipts(self):
+        events = self.ask("make the flange stronger")
+        done = events[-1]
+        self.assertEqual(done["event"], "done")
+        self.assertEqual(done["infomarchy"],
+                         {"written": False,
+                          "reason": "tracker absent"})
+        self.assertFalse(os.path.exists(self.usage_file))
+        self.assertEqual(
+            self.raw_last_record_body()["infomarchy"],
+            {"written": False, "reason": "tracker absent"})
+
+    def test_real_collector_reads_the_projection(self):
+        repo = os.environ.get(
+            "INFOMARCHY_REPO",
+            os.path.expanduser("~/workspace/harvest/infomarchy/repo"))
+        bun = shutil.which("bun")
+        if not bun or not os.path.isfile(
+                os.path.join(repo, "collector.ts")):
+            self.skipTest("the real Infomarchy collector is not "
+                          "on this machine (bun + repo required)")
+        self.seat_tracker()
+        self.ask("make the flange stronger")
+        home = os.path.join(self.tmp.name, "collector-home")
+        os.makedirs(home)
+        env = dict(os.environ)
+        env.update({
+            "HOME": home, "XDG_STATE_HOME": self.xdg_state,
+            "PATH": os.pathsep.join(
+                [os.path.dirname(bun), "/usr/bin", "/bin"]),
+            "INFOMARCHY_SKIP_GITHUB": "1",
+            "INFOMARCHY_SKIP_GIT_REFRESH": "1",
+            "INFOMARCHY_SKIP_EXTERNAL_IP": "1"})
+        out = subprocess.run(
+            [bun, "--preload",
+             os.path.join(repo, "tests", "collector-offline.ts"),
+             os.path.join(repo, "collector.ts"), "--id", "bg"],
+            capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        frames = [json.loads(line) for line in
+                  out.stdout.splitlines() if line.strip()]
+        snapshot = json.loads("".join(
+            f.get("data", "") for f in frames
+            if f.get("type") == "chunk"))
+        row = snapshot["ai"]["usage"]["somacomarchy-forma"]
+        self.assertEqual(row["name"], "Forma chat")
+        self.assertTrue(row["hasTokenData"])
+        self.assertEqual(row["models"][0]["id"], "fake-model-1")
+        self.assertEqual(row["models"][0]["lifetimeTokens"], 1000)
+        self.assertEqual(row["models"][0]["todayTokens"], 1000)
+
+
+class UsageWindowTessera(UsageTessera):
+    """UsageTessera whose model card states the window
+    (max_model_len, the box's shape): the ask's budget gains
+    a capacity, so the projection can carry window pressure
+    beside the totals (phase 4, SOM-DOC-11071)."""
+
+    window = 4096
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            FakeTessera.gets.append(self.path)
+            self._send_json({"data": [{
+                "id": "fake-model-1",
+                "max_model_len": self.window}]})
+            return
+        FakeTessera.do_GET(self)
+
+
+class InfomarchyPressureTests(InfomarchyUsageTests):
+    """Window pressure on the desk: the projection states
+    the last ask's prompt share of the model's window as a
+    limits[] meter, and usageStatusText carries the three
+    numbers — prompt estimate, window, answer budget."""
+
+    handler = UsageWindowTessera
+
+    def test_projection_carries_window_pressure(self):
+        self.seat_tracker()
+        events = self.ask("make the flange stronger")
+        done = events[-1]
+        self.assertEqual(done["event"], "done")
+        budget = done["budget"]
+        self.assertEqual(budget["capacity"], 4096)
+        pest = budget["promptEstimate"]
+        eff = budget["effective"]
+        self.assertEqual(eff, 4096 - pest - WINDOW_MARGIN)
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertEqual(receipt["pressure"], {
+            "promptEstimate": pest, "capacity": 4096,
+            "effective": eff})
+        proj = self.projection()
+        self.assertEqual(proj["limits"], [{
+            "label": "WINDOW · fake-model-1",
+            "percent": round(pest / 4096, 4),
+            "resetsAt": ""}])
+        self.assertEqual(
+            proj["usageStatusText"],
+            "last ask prompt ~%s of 4,096 window · answer "
+            "budget %s · local lane totals, not subscription "
+            "limits" % (format(pest, ","), format(eff, ",")))
+
+    def test_real_collector_reads_the_pressure(self):
+        repo = os.environ.get(
+            "INFOMARCHY_REPO",
+            os.path.expanduser("~/workspace/harvest/infomarchy/repo"))
+        bun = shutil.which("bun")
+        if not bun or not os.path.isfile(
+                os.path.join(repo, "collector.ts")):
+            self.skipTest("the real Infomarchy collector is not "
+                          "on this machine (bun + repo required)")
+        self.seat_tracker()
+        events = self.ask("make the flange stronger")
+        budget = events[-1]["budget"]
+        pest = budget["promptEstimate"]
+        proj = self.projection()
+        home = os.path.join(self.tmp.name, "collector-home")
+        os.makedirs(home)
+        env = dict(os.environ)
+        env.update({
+            "HOME": home, "XDG_STATE_HOME": self.xdg_state,
+            "PATH": os.pathsep.join(
+                [os.path.dirname(bun), "/usr/bin", "/bin"]),
+            "INFOMARCHY_SKIP_GITHUB": "1",
+            "INFOMARCHY_SKIP_GIT_REFRESH": "1",
+            "INFOMARCHY_SKIP_EXTERNAL_IP": "1"})
+        out = subprocess.run(
+            [bun, "--preload",
+             os.path.join(repo, "tests", "collector-offline.ts"),
+             os.path.join(repo, "collector.ts"), "--id", "bg"],
+            capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        frames = [json.loads(line) for line in
+                  out.stdout.splitlines() if line.strip()]
+        snapshot = json.loads("".join(
+            f.get("data", "") for f in frames
+            if f.get("type") == "chunk"))
+        row = snapshot["ai"]["usage"]["somacomarchy-forma"]
+        self.assertEqual(len(row["limits"]), 1)
+        limit = row["limits"][0]
+        self.assertEqual(limit["label"], "WINDOW · fake-model-1")
+        self.assertAlmostEqual(limit["percent"], pest / 4096,
+                               places=3)
+        self.assertEqual(row["usageStatusText"],
+                         proj["usageStatusText"])
+        self.assertIn("of 4,096 window", row["usageStatusText"])
+
+
+class InfomarchyNoWindowTests(InfomarchyUsageTests):
+    """The plain lane reports no capacity: the projection
+    keeps the totals-only shape — no window meter, no
+    pressure in the receipt or the status text."""
+
+    handler = UsageTessera
+
+    def test_no_window_no_pressure(self):
+        self.seat_tracker()
+        events = self.ask("make the flange stronger")
+        done = events[-1]
+        self.assertIsNone(done["budget"]["capacity"])
+        receipt = done["infomarchy"]
+        self.assertTrue(receipt["written"], receipt)
+        self.assertNotIn("pressure", receipt)
+        proj = self.projection()
+        self.assertEqual(proj["limits"], [])
+        self.assertEqual(
+            proj["usageStatusText"],
+            "local session totals from the Tessera lane; "
+            "not subscription limits")
+
+
 if __name__ == "__main__":
     unittest.main()

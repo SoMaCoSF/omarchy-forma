@@ -262,6 +262,218 @@ def runs_dir():
     return os.path.join(state_dir(), "runs")
 
 
+# ------------------------------------------------------------ infomarchy
+# The token tie-in (SOM-DOC-11071): Infomarchy's USAGE tracker is a
+# reader, not an endpoint — its collector (nixfred/infomarchy,
+# pinned 13cc1f9, collector.ts agentsUsage()/normalizeUsage())
+# projects every <state>/omarchy/agents/usage/<id>.json into the
+# desk's USAGE & LIMITS card. Each agent owns its own file; this
+# surface owns "somacomarchy-forma". forma-chat keeps the cumulative
+# ledger in its own state dir and rewrites the projection whole on
+# every completed ask — the same posture as Omarchy's own per-agent
+# collectors. Behind the tracker's presence: no plugin seated and
+# no infomarchy state dir, no write happens, the ask is unaffected,
+# and the skip is the receipt that rides the ask's thread record.
+INFOMARCHY_USAGE_ID = "somacomarchy-forma"
+
+
+def infomarchy_present():
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config")
+    plugin = os.path.join(config_home, "omarchy", "plugins",
+                          "nixfred.infomarchy")
+    return os.path.isdir(plugin) or os.path.isdir(
+        os.path.join(state_home(), "infomarchy"))
+
+
+def infomarchy_usage_file():
+    return os.path.join(state_home(), "omarchy", "agents", "usage",
+                        INFOMARCHY_USAGE_ID + ".json")
+
+
+def _usage_count(usage, *keys):
+    for key in keys:
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and value >= 0:
+            return int(value)
+    return None
+
+
+def record_infomarchy_usage(model, usage, budget=None):
+    """Fold one completed ask into the tracker projection. Returns
+    the receipt dict; never raises into the ask.
+
+    Window pressure (phase 4, SOM-DOC-11071): when the ask's
+    budget knows the model's window, the projection states the
+    pressure in the two fields the collector keeps for it — a
+    limits[] entry whose percent is the last ask's prompt share
+    of the window (normalizeUsageLimit at the pin keeps label /
+    title / percent / resetsAt and drops the rest), and
+    usageStatusText carrying the three numbers (prompt
+    estimate, window, answer budget). The entry is a window
+    meter, not a subscription limit, and the status text says
+    the totals are local lane totals."""
+    if not infomarchy_present():
+        return {"written": False, "reason": "tracker absent"}
+    if not isinstance(usage, dict):
+        return {"written": False,
+                "reason": "lane reported no usage"}
+    prompt = _usage_count(usage, "prompt_tokens", "input_tokens")
+    completion = _usage_count(usage, "completion_tokens",
+                              "output_tokens")
+    if prompt is None and completion is None:
+        total = _usage_count(usage, "total_tokens")
+        if total is None:
+            return {"written": False,
+                    "reason": "lane reported no usage"}
+        prompt, completion = total, 0
+    prompt = prompt or 0
+    completion = completion or 0
+    try:
+        ledger_path = os.path.join(state_dir(), "usage-ledger.json")
+        try:
+            with open(ledger_path) as fh:
+                ledger = json.load(fh)
+            if not isinstance(ledger, dict):
+                ledger = {}
+        except (OSError, ValueError):
+            ledger = {}
+        today = datetime.now().astimezone().date().isoformat()
+        models = ledger.get("models")
+        if not isinstance(models, dict):
+            models = {}
+        recent = ledger.get("recentDays")
+        if not isinstance(recent, list):
+            recent = []
+        if ledger.get("day") != today:
+            prior = ledger.get("day")
+            prior_tokens = ledger.get("todayTotalTokens")
+            if prior and isinstance(prior_tokens, int) \
+                    and prior_tokens > 0:
+                recent = [d for d in recent
+                          if not (isinstance(d, dict)
+                                  and d.get("date") == prior)]
+                recent.append({"date": prior,
+                               "messageCount": prior_tokens})
+            ledger["day"] = today
+            ledger["todayPrompts"] = 0
+            ledger["todayTotalTokens"] = 0
+            ledger["todayDayCounted"] = False
+            for entry in models.values():
+                if isinstance(entry, dict):
+                    entry["todayTokens"] = 0
+        entry = models.get(model)
+        if not isinstance(entry, dict):
+            entry = {"inputTokens": 0, "outputTokens": 0,
+                     "todayTokens": 0, "sessions": 0}
+            models[model] = entry
+        # Session grain, v1 (SOM-DOC-11071): one session per local
+        # day with at least one completed ask — the verb is invoked
+        # per ask and cannot see the panel's own session boundary.
+        if not ledger.get("todayDayCounted"):
+            ledger["todayDayCounted"] = True
+            ledger["totalSessions"] = \
+                int(ledger.get("totalSessions") or 0) + 1
+            entry["sessions"] = int(entry.get("sessions") or 0) + 1
+        ledger["todayPrompts"] = int(ledger.get("todayPrompts") or 0) + 1
+        ledger["totalPrompts"] = int(ledger.get("totalPrompts") or 0) + 1
+        ledger["todayTotalTokens"] = \
+            int(ledger.get("todayTotalTokens") or 0) + prompt + completion
+        entry["inputTokens"] = int(entry.get("inputTokens") or 0) + prompt
+        entry["outputTokens"] = \
+            int(entry.get("outputTokens") or 0) + completion
+        entry["todayTokens"] = \
+            int(entry.get("todayTokens") or 0) + prompt + completion
+        recent = [d for d in recent
+                  if not (isinstance(d, dict)
+                          and d.get("date") == today)]
+        recent.append({"date": today,
+                       "messageCount": ledger["todayTotalTokens"]})
+        recent = recent[-31:]
+        ledger["models"] = models
+        ledger["recentDays"] = recent
+        os.makedirs(state_dir(), exist_ok=True)
+        with open(ledger_path, "w") as fh:
+            json.dump(ledger, fh, ensure_ascii=False)
+        pressure = None
+        if isinstance(budget, dict):
+            cap = budget.get("capacity")
+            pest = budget.get("promptEstimate")
+            eff = budget.get("effective")
+            if isinstance(cap, (int, float)) and cap > 0 \
+                    and isinstance(pest, (int, float)) and pest >= 0:
+                pressure = {
+                    "promptEstimate": int(pest),
+                    "capacity": int(cap),
+                    "effective": int(eff) if isinstance(
+                        eff, (int, float)) else None}
+        limits = []
+        status_text = ("local session totals from the Tessera "
+                       "lane; not subscription limits")
+        if pressure is not None:
+            limits = [{
+                "label": "WINDOW · %s" % model,
+                "percent": round(
+                    pressure["promptEstimate"]
+                    / pressure["capacity"], 4),
+                "resetsAt": ""}]
+            status_text = (
+                "last ask prompt ~%s of %s window"
+                % (format(pressure["promptEstimate"], ","),
+                   format(pressure["capacity"], ",")))
+            if pressure["effective"] is not None:
+                status_text += " · answer budget %s" % format(
+                    pressure["effective"], ",")
+            status_text += (" · local lane totals, not "
+                            "subscription limits")
+        projection = {
+            "schemaVersion": 1,
+            "id": INFOMARCHY_USAGE_ID,
+            "name": "Forma chat",
+            "ready": True,
+            "limits": limits,
+            "todayPrompts": ledger["todayPrompts"],
+            "totalPrompts": ledger["totalPrompts"],
+            "todaySessions": 1 if ledger["todayPrompts"] else 0,
+            "totalSessions": int(ledger.get("totalSessions") or 0),
+            "todayTotalTokens": ledger["todayTotalTokens"],
+            "todayTokensByModel": {
+                name: int(e.get("todayTokens") or 0)
+                for name, e in models.items()
+                if isinstance(e, dict)},
+            "modelUsage": {
+                name: {"inputTokens": int(e.get("inputTokens") or 0),
+                       "outputTokens": int(e.get("outputTokens") or 0),
+                       "cacheReadInputTokens": 0,
+                       "cacheCreationInputTokens": 0}
+                for name, e in models.items()
+                if isinstance(e, dict)},
+            "modelSessions": {
+                name: int(e.get("sessions") or 0)
+                for name, e in models.items()
+                if isinstance(e, dict)},
+            "recentDays": recent,
+            "usageStatusText": status_text,
+            "updatedAt": datetime.now().astimezone().isoformat(
+                timespec="seconds"),
+        }
+        path = infomarchy_usage_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w") as fh:
+            json.dump(projection, fh, ensure_ascii=False)
+        os.replace(tmp_path, path)
+        receipt = {"written": True, "file": path, "model": model,
+                   "inputTokens": prompt,
+                   "outputTokens": completion}
+        if pressure is not None:
+            receipt["pressure"] = pressure
+        return receipt
+    except OSError as exc:
+        return {"written": False,
+                "reason": "write failed: %s" % exc}
+
+
 def clamp(value, floor, ceil):
     return max(floor, min(ceil, value))
 
@@ -1319,14 +1531,16 @@ def verb_ask(message, script, arg_port):
                          % (finish or "unknown")})
         return 0
     proposals = extract_proposals(reply)
+    infomarchy = record_infomarchy_usage(model, usage, budget)
     append_record("conversation", "chat · forma", {
         "surface": SURFACE, "mode": "surface", "model": model,
         "prompt": message, "reply": reply, "proposals": proposals,
-        "tessera": lane, "budget": budget,
+        "tessera": lane, "budget": budget, "infomarchy": infomarchy,
     })
     emit({"event": "done", "reply": reply, "finish": finish,
           "usage": usage, "proposals": proposals,
-          "tessera": lane, "budget": budget})
+          "tessera": lane, "budget": budget,
+          "infomarchy": infomarchy})
     return 0
 
 
