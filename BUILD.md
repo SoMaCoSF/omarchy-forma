@@ -452,3 +452,29 @@ files shipped).
 - Nothing pushed, nothing installed on the founder's box.
   Manifest 0.3.0; dist/forma-panel.zip rebuilt (27 entries,
   top folder somacomarchy.forma/).
+
+## Container registration — v0.3.1 (2026-12-03, SOM-DOC-11054/11056)
+
+The panel now carries a `chat-surface.json` registration and a
+`Content.qml`, so the container can host it. The chat fields
+are the SOM-DOC-11018 §1 registration this surface has carried
+in `bin/forma-chat`'s header since v0.2.0 — surface `forma`,
+adapter `bin/forma-chat context`, modes [surface], threadKey
+`forma`, proposalKinds pipe-script / run / geometry — now in
+the file the fleet reads. The container section declares
+content `Content.qml`, capabilities detach + duplicate +
+artifacts + chat (the adapter answers the hub's block shape —
+verified against surfacelib's `run_adapter`: `bin/forma-chat
+context` emits `{block, …}` with no arguments), the full
+SOM-DOC-11058 key map (11 keys), and three artifacts in this
+panel's state dir (stateKey `forma`): the install receipt
+(`install.json`), the chat thread (`chat-thread.jsonl`), and
+the run receipts (`runs/*.receipt.json`).
+
+The contained seat renders the engine's standing from the
+panel's own probe (install + pin, worker state, Tessera lane,
+receipt counts, last verdicts) and carries the one server
+act — `bin/forma-server-ctl` start/stop, bound to
+Ctrl+Shift+S. The Script and Chat seats stay in the
+standalone panel in v1. QML rendering UNVERIFIED until the
+box.

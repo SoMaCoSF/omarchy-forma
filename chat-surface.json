@@ -1,0 +1,118 @@
+{
+ "adapter": "bin/forma-chat context",
+ "container": {
+  "artifacts": [
+   {
+    "label": "Install receipt",
+    "location": "stateDir",
+    "pattern": "install.json",
+    "stateKey": "forma"
+   },
+   {
+    "label": "Chat thread",
+    "location": "stateDir",
+    "pattern": "chat-thread.jsonl",
+    "stateKey": "forma"
+   },
+   {
+    "label": "Run receipts",
+    "location": "stateDir",
+    "pattern": "runs/*.receipt.json",
+    "stateKey": "forma"
+   }
+  ],
+  "capabilities": [
+   "detach",
+   "duplicate",
+   "artifacts",
+   "chat"
+  ],
+  "content": "Content.qml",
+  "keys": [
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Server tab",
+    "key": "Alt+1",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Script tab",
+    "key": "Alt+2",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Chat tab",
+    "key": "Alt+3",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the State tab",
+    "key": "Alt+4",
+    "scope": "panel"
+   },
+   {
+    "action": "ui.selectTab",
+    "gloss": "Show the Docs tab",
+    "key": "Alt+5",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-server-ctl",
+    "context": "Server tab",
+    "gloss": "Start or stop the forma server (forma-server-ctl start / stop)",
+    "key": "Ctrl+Shift+S",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-install",
+    "context": "Server tab",
+    "gloss": "Install the forma engine (offered when it is not installed)",
+    "key": "Ctrl+Shift+I",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-run",
+    "context": "Script tab",
+    "gloss": "Run the script in the editor",
+    "key": "Ctrl+Return",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-chat",
+    "context": "Chat tab",
+    "gloss": "Send the chat message",
+    "key": "Ctrl+Return",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-update-check",
+    "context": "State tab",
+    "gloss": "Check for a panel update",
+    "key": "Ctrl+U",
+    "scope": "panel"
+   },
+   {
+    "action": "bin/forma-update",
+    "context": "State tab",
+    "gloss": "Apply the panel update",
+    "key": "Ctrl+Shift+U",
+    "scope": "panel"
+   }
+  ]
+ },
+ "description": "the headless 3D engine for agents: scripts in, measured geometry out \u2014 every run receipted (SOM-DOC-11018)",
+ "displayName": "Forma",
+ "modes": [
+  "surface"
+ ],
+ "proposalKinds": [
+  "pipe-script",
+  "run",
+  "geometry"
+ ],
+ "surface": "forma",
+ "threadKey": "forma"
+}
