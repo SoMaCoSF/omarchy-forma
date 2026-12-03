@@ -44,14 +44,27 @@ this plugin's own verbs:
     measured envelope returns into the thread as a system note.
   - geometry: a DESIGN-class card toward the headless Blender
     lane (SOM-DOC-10905: records -> kernel derivation ->
-    Blender assembly). That pipe is not built into this plugin,
-    so a geometry proposal states what it WOULD invoke and can
-    never execute here — run refuses it by kind.
+    Blender assembly). A geometry proposal may carry a pipe
+    script of its own; the person's Assemble tap (the verb
+    assemble) runs THAT script through bin/forma-run eval and
+    feeds the derived GLB to the Blender gateway
+    (bin/forma-blender, the Python scene asset), and the
+    ASSEMBLED receipt — the engine's verdict line, the
+    gateway's counts beside it, the deltas named, the render
+    — returns into the thread as a system note, with the
+    run's receipt annotated with the proposal's thread
+    reference. A card with no script offers no tap: it stays
+    a design card, stating what the lane WOULD invoke. run
+    still refuses geometry by kind — the run verb executes
+    run proposals only. The model never executes anything:
+    every path here is the person's tap.
 
 Nothing is ever sent by this verb or by the panel: no network
 egress beyond the loopback model endpoint, no publishing, no
 filing. Ask executes nothing; apply-script moves text into the
-editor; run executes one forma-run the person tapped.
+editor; run executes one forma-run the person tapped;
+assemble executes one eval + one gateway assembly the person
+tapped, on the proposal's own script.
 
 Serving contract (the fleet's one): the port file in the
 tessera state dir ($TESSERA_STATE_DIR/port, 8080 when absent),
@@ -132,6 +145,7 @@ Usage:
   forma-chat thread
   forma-chat apply-script <record-id> <index>
   forma-chat run <record-id> <index> [--script TEXT]
+  forma-chat assemble <record-id> <index>
 
 Output for ask: the conversation harness's JSON-lines events
 (meta / delta / done / error). context / thread / apply-script
@@ -196,6 +210,10 @@ WINDOW_MARGIN_TOKENS = 64
 COMPLETION_FLOOR_TOKENS = 256
 ASK_TIMEOUT = 600
 RUN_TIMEOUT = 150
+# The Assemble tap's gateway wait: bin/forma-blender allows
+# Blender 600s internally, so the chat-side wait must not
+# cut the lane off earlier than the lane cuts itself.
+BLENDER_TIMEOUT = 660
 MAX_PROPOSALS = 4
 SCRIPT_CONTEXT_CAP = 4000
 RECEIPTS_IN_CONTEXT = 3
@@ -210,9 +228,9 @@ You may attach typed proposals to a reply as fenced blocks, one JSON object per 
 {"kind": "run", "subcommand": "eval"}
 ```
 ```forma-proposal
-{"kind": "geometry", "label": "<short name>", "detail": "<what the headless Blender lane would assemble from the derived geometry, and from which records>"}
+{"kind": "geometry", "label": "<short name>", "detail": "<what the headless Blender lane assembles from the derived geometry, and from which records>", "script": "<the full Forma-Pipe script the assembly derives from — include it whenever the design is meant to be assembled>"}
 ```
-Kinds: "pipe-script" proposes editor content (mode "replace" or "append"); applying it is the person's tap and never runs it. "run" proposes one forma CLI run (subcommand eval, render, or draw) on the current script; it executes only on the person's tap, and its measured result returns to the thread as a system note. "geometry" is a design-class proposal toward the headless Blender assembly lane: it states what that lane WOULD invoke; it cannot execute here, so never claim geometry was created in Blender, and never present a geometry proposal as a run.
+Kinds: "pipe-script" proposes editor content (mode "replace" or "append"); applying it is the person's tap and never runs it. "run" proposes one forma CLI run (subcommand eval, render, or draw) on the current script; it executes only on the person's tap, and its measured result returns to the thread as a system note. "geometry" is a design-class proposal toward the headless Blender assembly lane: when it carries a "script", the card offers the person an Assemble tap — their tap, never your words, evaluates the script and assembles the derived GLB in headless Blender, and the ASSEMBLED receipt returns to the thread as a system note. A geometry proposal without a script stays a design card stating what the lane WOULD invoke. Never claim geometry was created in Blender, and never present a geometry proposal as a run.
 
 Laws you never break: nothing you say executes anything — proposals are offers, the person's tap is the act. Nothing is ever sent or published by you or by this panel. Never claim a run happened, a script was applied, or a receipt says something until a system note in the thread says so. Answer plainly and briefly; when you propose a script, keep the prose around it short."""
 
@@ -546,10 +564,11 @@ def read_records():
 
 def thread_items(records):
     """Flatten records for the panel: one item per record, each
-    proposal annotated with its applied / ran state, resolved
-    from the note records."""
+    proposal annotated with its applied / ran / assembled
+    state, resolved from the note records."""
     applied = {}
     ran = {}
+    assembled = {}
     for record in records:
         body = record.get("body") or {}
         if record.get("kind") != "note":
@@ -558,14 +577,23 @@ def thread_items(records):
             applied[(body["appliedFor"], body.get("index"))] = True
         if body.get("ranFor"):
             ran[(body["ranFor"], body.get("index"))] = body.get("exit")
+        if body.get("assembledFor"):
+            assembled[(body["assembledFor"],
+                       body.get("index"))] = True
     items = []
     for record in records:
         body = record.get("body") or {}
         if record.get("kind") == "note":
-            items.append({
+            item = {
                 "id": record.get("id"), "ts": record.get("ts"),
                 "kind": "note", "text": body.get("text") or "",
-            })
+            }
+            # An assembly note carries the gateway envelope's
+            # own png field — the one image path the panel may
+            # show for it, never a reconstructed runs/ path.
+            if isinstance(body.get("png"), str) and body["png"]:
+                item["png"] = body["png"]
+            items.append(item)
             continue
         proposals = []
         for idx, prop in enumerate(body.get("proposals") or []):
@@ -575,6 +603,8 @@ def thread_items(records):
                 applied.get((record.get("id"), idx)))
             prop["ran"] = (record.get("id"), idx) in ran
             prop["runExit"] = ran.get((record.get("id"), idx))
+            prop["assembled"] = bool(
+                assembled.get((record.get("id"), idx)))
             proposals.append(prop)
         items.append({
             "id": record.get("id"), "ts": record.get("ts"),
@@ -623,12 +653,23 @@ def _validate_proposal(raw):
         if not isinstance(label, str) or not label.strip():
             return None
         detail = raw.get("detail")
-        return {"kind": kind, "risk": _RISK[kind], "label": label,
+        prop = {"kind": kind, "risk": _RISK[kind], "label": label,
                 "detail": detail if isinstance(detail, str) else "",
                 "wouldInvoke": "the headless Blender assembly lane "
-                               "(blender --background --python) fed "
-                               "by the derived GLB + manifest — not "
-                               "built into this plugin"}
+                               "(bin/forma-blender — blender "
+                               "--background --python) fed by the "
+                               "derived GLB, executed only on the "
+                               "person's Assemble tap"}
+        # The execution path (v0.5.0): a geometry proposal may
+        # carry the pipe script the assembly derives from.
+        # The card offers its Assemble tap only when a script
+        # is actually here — a script that is absent, not a
+        # string, or blank is no script, and the card stays a
+        # design card with nothing to press.
+        script = raw.get("script")
+        if isinstance(script, str) and script.strip():
+            prop["script"] = script
+        return prop
     return None
 
 
@@ -1341,9 +1382,10 @@ def verb_apply_script(record_id, index):
 def verb_run(record_id, index, script):
     """The run tap: execute ONE forma-run through this plugin's
     own verb and return the measured envelope into the thread
-    as a system note. Geometry proposals refuse by kind — the
-    Blender lane is not built into this plugin, and a design
-    card never becomes a fake execution."""
+    as a system note. Geometry proposals refuse by kind here —
+    the run verb executes run proposals only; a geometry
+    proposal's execution path is its own Assemble tap
+    (verb_assemble), never this verb."""
     _item, prop = _find_proposal(record_id, index)
     if prop is None:
         print(json.dumps({"ok": False,
@@ -1353,11 +1395,12 @@ def verb_run(record_id, index, script):
     if prop["kind"] == "geometry":
         print(json.dumps({
             "ok": False, "design": True,
-            "reason": "geometry proposals are design-class: this "
-                      "one would invoke %s. That pipe is not "
-                      "built into this plugin, so there is "
-                      "nothing to run — the card is the "
-                      "deliverable until the lane exists."
+            "reason": "geometry proposals are design-class: they "
+                      "are not run through this verb. One that "
+                      "carries a script assembles through its "
+                      "own tap — Assemble in Blender on the "
+                      "card — which evaluates the script and "
+                      "feeds the derived GLB to %s."
                       % prop["wouldInvoke"]}))
         return 0
     if prop["kind"] != "run":
@@ -1404,6 +1447,303 @@ def verb_run(record_id, index, script):
     return 0
 
 
+def envelope_measures(envelope):
+    """The engine's measured invariants from ONE eval
+    envelope, structured: the kernel block's forma measures
+    when the run carried them, else the eval stdout's
+    Observation (a single-part map, or the flat object
+    itself). Only the keys the receipt actually states — a
+    measure the run did not report is absent, never
+    invented. A multi-part Observation takes no side here,
+    exactly as bin/forma-blender's receipt reader takes
+    none."""
+    if not isinstance(envelope, dict):
+        return {}
+    kernel = envelope.get("kernel")
+    if isinstance(kernel, dict) \
+            and isinstance(kernel.get("forma"), dict):
+        src = kernel["forma"]
+    else:
+        try:
+            obs = json.loads(envelope.get("stdout") or "")
+        except (ValueError, TypeError):
+            return {}
+        if not isinstance(obs, dict):
+            return {}
+        parts = obs.get("parts")
+        if isinstance(parts, dict):
+            if len(parts) != 1:
+                return {}
+            src = next(iter(parts.values()))
+        else:
+            src = obs
+    if not isinstance(src, dict):
+        return {}
+    out = {}
+    for key in ("volume", "watertight", "verts", "faces",
+                "non_manifold_edges", "genus"):
+        if key in src:
+            out[key] = src[key]
+    return out
+
+
+def annotate_receipt(receipt_path, ref):
+    """Write the proposal's thread reference into the run's
+    persisted receipt: a top-level "proposal" object naming
+    which record, which proposal on it, and which ask
+    produced it. Best-effort, like forma-run's own receipt
+    write — an annotation that cannot land never fails the
+    assembly; the thread note is the act's own record."""
+    if not receipt_path:
+        return False
+    try:
+        with open(receipt_path, "r", encoding="utf-8") as fh:
+            receipt = json.load(fh)
+        if not isinstance(receipt, dict):
+            return False
+        receipt["proposal"] = ref
+        with open(receipt_path, "w", encoding="utf-8") as fh:
+            json.dump(receipt, fh, ensure_ascii=False)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _assemble_refusal(record_id, index, stage, reason):
+    """A stage failure of an Assemble tap, landed in the
+    thread as its named refusal: the stage is named, the
+    reason is the lane's own words, and nothing about the
+    note dresses a partial result as complete. A refusal
+    never marks the proposal assembled — the tap stays the
+    person's to press again."""
+    text = "assembly refused at the %s stage — %s" \
+        % (stage, reason)
+    append_record("note", "assembly refused · " + stage, {
+        "surface": SURFACE, "text": text,
+        "assembleRefusedFor": record_id, "index": index,
+        "action": "assemble", "stage": stage, "reason": reason,
+    })
+    print(json.dumps({"ok": False, "stage": stage,
+                      "reason": reason}, ensure_ascii=False))
+    return 0
+
+
+def _engine_verdict_line(forma_m):
+    """The engine receipt's verdict line for an assembly
+    note: volume, watertight, verts/faces — the clauses the
+    receipt actually states, in that order."""
+    clauses = []
+    if "volume" in forma_m:
+        clauses.append("volume %s" % forma_m["volume"])
+    if "watertight" in forma_m:
+        clauses.append("watertight %s"
+                       % ("yes" if forma_m["watertight"]
+                          else "no"))
+    if "verts" in forma_m or "faces" in forma_m:
+        clauses.append("%s verts / %s faces"
+                       % (forma_m.get("verts", "—"),
+                          forma_m.get("faces", "—")))
+    return " · ".join(clauses)
+
+
+def _count_delta_lines(forma_m, gateway):
+    """The two counts side by side with their deltas named:
+    faces and verts, forma's welded count against Blender's
+    import count, which splits verts at seams (the founder's
+    box run: 72 welded against 432 split, faces agreeing
+    exactly). A count one side did not report gets no delta
+    line — never an invented one."""
+    lines = []
+    for key in ("faces", "verts"):
+        f = forma_m.get(key)
+        b = gateway.get(key)
+        if not isinstance(f, (int, float)) \
+                or not isinstance(b, (int, float)):
+            continue
+        delta = b - f
+        dtxt = "%+d" % delta if isinstance(delta, int) \
+            else "%+g" % delta
+        if delta == 0:
+            lines.append("%s agree: %s = %s" % (key, f, b))
+        elif key == "verts":
+            lines.append("verts differ: forma %s (welded) · "
+                         "blender %s (split at seams) · Δ %s"
+                         % (f, b, dtxt))
+        else:
+            lines.append("faces differ: forma %s · blender %s "
+                         "· Δ %s" % (f, b, dtxt))
+    return lines
+
+
+def verb_assemble(record_id, index):
+    """The Assemble tap: the geometry proposal's execution
+    path (v0.5.0 — the founder tying the Blender lane to the
+    Tessera model, the Python gateway as its hands). The
+    model proposed; this verb runs ONLY because the person
+    tapped the card. The proposal's own script goes through
+    bin/forma-run eval (the engine receipt), the run's
+    receipt gains the proposal's thread reference, and the
+    derived GLB goes to the gateway (bin/forma-blender) —
+    both lanes consumed exactly as they stand; no new
+    geometry machinery. The outcome lands in the thread as
+    a typed note: success carries the engine's verdict line
+    and the gateway's ASSEMBLED counts beside it, the
+    deltas named, and the render's path from the gateway
+    envelope's own png field; a failure at either stage
+    lands as its named refusal, and a partial result is
+    never dressed as complete."""
+    item, prop = _find_proposal(record_id, index)
+    if prop is None:
+        print(json.dumps({"ok": False,
+                          "reason": "no proposal %d on that record"
+                                    % index}))
+        return 0
+    if prop["kind"] != "geometry":
+        print(json.dumps({"ok": False,
+                          "reason": "that proposal is kind '%s', "
+                                    "not geometry" % prop["kind"]}))
+        return 0
+    if prop.get("assembled"):
+        print(json.dumps({"ok": False,
+                          "reason": "that proposal was already "
+                                    "assembled; its receipt is "
+                                    "in the thread"}))
+        return 0
+    script = prop.get("script")
+    if not script or not script.strip():
+        print(json.dumps({
+            "ok": False, "design": True,
+            "reason": "that design card carries no runnable "
+                      "script — there is nothing to assemble; "
+                      "it states what the lane would invoke: %s"
+                      % prop["wouldInvoke"]}))
+        return 0
+    ask = (item or {}).get("prompt") or ""
+    # Stage 1: the engine. The proposal's script through
+    # forma-run eval — the same verb the run tap uses, so
+    # the run and its receipt land in runs/ exactly as any
+    # panel run.
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-run"), "eval",
+             "--script", script],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        envelope = json.loads(out.stdout)
+    except subprocess.TimeoutExpired:
+        return _assemble_refusal(
+            record_id, index, "engine",
+            "forma-run eval exceeded %ds and was stopped"
+            % RUN_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return _assemble_refusal(
+            record_id, index, "engine",
+            "forma-run did not answer (%s)" % exc)
+    if not isinstance(envelope, dict) or not envelope.get("ok"):
+        err = envelope.get("error") if isinstance(envelope, dict) \
+            else None
+        if not err and isinstance(envelope, dict):
+            vlines = verdict_lines(envelope)
+            err = vlines[0] if vlines else None
+        return _assemble_refusal(record_id, index, "engine",
+                                 err or "the eval failed")
+    glb_path = None
+    for out_rec in envelope.get("outputs") or []:
+        if isinstance(out_rec, dict) \
+                and out_rec.get("kind") == "glb":
+            glb_path = out_rec.get("path")
+    if not glb_path:
+        return _assemble_refusal(
+            record_id, index, "engine",
+            "the eval produced no GLB — there is nothing to "
+            "assemble")
+    receipt = envelope.get("receipt")
+    # The run's receipt gains the proposal's thread
+    # reference — which proposal, which ask produced it —
+    # before the gateway runs: the reference belongs to the
+    # run whatever the gateway then does.
+    annotate_receipt(receipt, {
+        "record": record_id, "index": index, "ask": ask,
+        "label": prop.get("label") or "",
+        "kind": "geometry", "surface": SURFACE,
+        "via": "chat proposal Assemble tap",
+    })
+    # Stage 2: the gateway. bin/forma-blender on the derived
+    # GLB — the shipped Python scene asset does the assembly;
+    # the envelope carries Blender's own counts.
+    try:
+        out = subprocess.run(
+            [os.path.join(HERE, "forma-blender"),
+             "--glb", glb_path],
+            capture_output=True, text=True,
+            timeout=BLENDER_TIMEOUT)
+        gateway = json.loads(out.stdout)
+    except subprocess.TimeoutExpired:
+        return _assemble_refusal(
+            record_id, index, "gateway",
+            "bin/forma-blender exceeded %ds and was stopped"
+            % BLENDER_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return _assemble_refusal(
+            record_id, index, "gateway",
+            "bin/forma-blender did not answer (%s)" % exc)
+    if not isinstance(gateway, dict) or not gateway.get("ok"):
+        err = gateway.get("error") if isinstance(gateway, dict) \
+            else None
+        err = err or "the gateway failed without a reason"
+        if "blender not found on PATH" in err \
+                or "could not be started" in err:
+            err = "Blender absent: " + err
+        return _assemble_refusal(record_id, index, "gateway",
+                                 err)
+    # Both lanes answered. The engine side of the note: the
+    # gateway envelope's forma measures (read from the run's
+    # receipt) when they state anything, else the eval
+    # envelope's own measures, else its verdict lines.
+    forma_m = gateway.get("forma")
+    if not isinstance(forma_m, dict) or not any(
+            k in forma_m for k in ("volume", "verts", "faces")):
+        forma_m = envelope_measures(envelope)
+    lines = ["assembled in Blender (chat proposal tap) — "
+             + (prop.get("label") or "geometry proposal")]
+    verdict = _engine_verdict_line(forma_m)
+    if verdict:
+        lines.append("forma (engine receipt): " + verdict)
+    else:
+        lines.append("forma (engine receipt): "
+                     + " · ".join(verdict_lines(envelope)))
+    meshes = gateway.get("meshes")
+    lines.append("blender (gateway): ASSEMBLED · %s mesh%s · "
+                 "%s verts / %s faces"
+                 % (meshes, "" if meshes == 1 else "es",
+                    gateway.get("verts"), gateway.get("faces")))
+    for dline in _count_delta_lines(forma_m, gateway):
+        lines.append("  " + dline)
+    if gateway.get("png"):
+        lines.append("png: " + gateway["png"])
+    if receipt:
+        lines.append("receipt: " + receipt)
+    note = "\n".join(lines)
+    append_record("note", "assembled in Blender · proposal %d"
+                  % index, {
+                      "surface": SURFACE, "text": note,
+                      "assembledFor": record_id, "index": index,
+                      "action": "assemble",
+                      "receipt": receipt, "glb": glb_path,
+                      "png": gateway.get("png"),
+                      "forma": forma_m,
+                      "blender": {
+                          "meshes": gateway.get("meshes"),
+                          "verts": gateway.get("verts"),
+                          "faces": gateway.get("faces")},
+                  })
+    print(json.dumps({"ok": True, "action": "assemble",
+                      "note": note, "receipt": receipt,
+                      "png": gateway.get("png"),
+                      "blender": gateway, "envelope": envelope},
+                     ensure_ascii=False))
+    return 0
+
+
 def _take_opt(args, name):
     """Pop `--name VALUE` from args; return (value, rest)."""
     if name in args:
@@ -1419,7 +1759,8 @@ def main(argv):
         print("usage: forma-chat context [--script TEXT] | "
               "ask [--script TEXT] [--port N] <message...> | thread | "
               "apply-script <record-id> <index> | "
-              "run <record-id> <index> [--script TEXT]",
+              "run <record-id> <index> [--script TEXT] | "
+              "assemble <record-id> <index>",
               file=sys.stderr)
         return 2
     verb, rest = args[0], args[1:]
@@ -1449,6 +1790,20 @@ def main(argv):
         return verb_ask(message, script, port)
     if verb == "thread":
         return verb_thread()
+    if verb == "assemble":
+        # No --script: the proposal carries its own script —
+        # that is what makes the card executable at all.
+        if len(rest) != 2:
+            print("usage: forma-chat assemble <record-id> "
+                  "<index>", file=sys.stderr)
+            return 2
+        try:
+            index = int(rest[1])
+        except ValueError:
+            print("forma-chat: index must be a number",
+                  file=sys.stderr)
+            return 2
+        return verb_assemble(rest[0], index)
     if verb in ("apply-script", "run"):
         script, rest = _take_opt(rest, "--script")
         if len(rest) != 2:

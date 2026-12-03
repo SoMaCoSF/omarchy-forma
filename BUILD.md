@@ -1257,3 +1257,123 @@ assertion is the floor, not the proof.
 - QML rendering: UNVERIFIED until the founder's box,
   as every wave before (H9 — rig proof stated as rig
   proof).
+
+## The Blender lane joins the chat — v0.5.0 (2026-12-03)
+
+The founder's order (2026-12-03 ~05:09 PT): "we should
+tie blender to tessera model — and the python blender
+gateway." Until this version the geometry loop was
+split: the chat's geometry proposals (SOM-DOC-11018)
+were design cards stating what the Blender lane WOULD
+invoke, and the lane itself (bin/forma-blender + the
+Python gateway asset) was reachable only from the CLI
+and the Script tab. The model now has the gateway as
+its hands — behind the operator's tap, which is the
+whole design.
+
+- The consent gate is unchanged in kind and extended in
+  reach: the model proposes, the operator's tap
+  executes, the model never executes anything itself
+  (the 11018 discipline, verbatim). A geometry proposal
+  may now carry a pipe script of its own
+  (_validate_proposal: a present, non-blank string is
+  kept; anything else is no script). The card offers its
+  "Assemble in Blender" press ONLY when a script is
+  actually there; a card without one says so on its face
+  and offers no press.
+- bin/forma-chat gains the verb `assemble <record-id>
+  <index>` — no --script: the proposal carries the
+  script, which is what makes the card executable at
+  all. The tap runs the two shipped lanes, consumed as
+  they stand (no new geometry machinery): stage 1,
+  bin/forma-run eval on the proposal's script (the
+  engine receipt, persisted in runs/ like any panel
+  run); stage 2, bin/forma-blender --glb on the derived
+  GLB (the Python gateway assembles it; its envelope
+  carries Blender's own counts). run still refuses
+  geometry by kind — the refusal now names the Assemble
+  tap as the kind's execution path.
+- The run's receipt gains the proposal's thread
+  reference before the gateway runs (a top-level
+  "proposal" object on runs/<stamp>.receipt.json:
+  {record, index, ask, label, kind, surface, via}) —
+  which proposal, which ask produced it. The annotation
+  is best-effort like forma-run's own receipt write;
+  the thread note is the act's own record.
+- The outcome lands IN THE THREAD as a typed note
+  (body: assembledFor/index, action "assemble", receipt,
+  glb, png, forma measures, blender counts). Its text:
+  "assembled in Blender (chat proposal tap) — <label>",
+  the engine's verdict line ("forma (engine receipt):
+  volume <v> · watertight <yes/no> · <n> verts / <m>
+  faces" — only the clauses the receipt states), the
+  gateway's line ("blender (gateway): ASSEMBLED · <k>
+  mesh · <n> verts / <m> faces"), then the deltas named
+  the way the box run read them: "faces agree: 144 =
+  144" / "faces differ: forma X · blender Y · Δ ±N",
+  and for verts "forma A (welded) · blender B (split at
+  seams) · Δ ±N" when they differ. A count one side did
+  not report gets no delta line.
+- The render shows through the 0.4.5 image discipline:
+  the note body carries the gateway envelope's own png
+  field — the one image path, never a reconstructed
+  runs/ path — the thread delegate renders it inline
+  (file:// + path + "?run=" + chatImageNonce, cache off,
+  a failed load falls back to naming the file), and the
+  action result feeds the same path into the Script
+  tab's SEE block (finishAssembleImage reads r.png,
+  the envelope's named field only).
+- Failure at any stage lands in the thread as its
+  named refusal (body: assembleRefusedFor/index, stage,
+  reason): "assembly refused at the engine stage — …" /
+  "assembly refused at the gateway stage — …", with
+  Blender's absence named ("Blender absent: …") when
+  the gateway's error says the binary is not there or
+  cannot be started. A refusal never marks the proposal
+  assembled — thread_items annotates `assembled` from
+  success notes only — so the tap stays pressable after
+  a fix; a second tap after success refuses ("already
+  assembled; its receipt is in the thread").
+- The model's own instructions move with the lane: the
+  system prompt's geometry form gains the "script"
+  field and the kinds text now says the Assemble tap is
+  the person's, that its receipt returns as a system
+  note, and that no assembly may be claimed before one
+  does. wouldInvoke's wording drops "not built into
+  this plugin" — the lane is built in; it executes only
+  on the tap.
+- Fixtures (tests/test_forma_chat.py AssembleTests):
+  the stub lane (FakeTessera) serves a reply with two
+  geometry proposals, one scripted, one not; the stub
+  gateway is the suite's fake blender behind
+  FORMA_BLENDER_BIN. Proven: tap → both lanes driven
+  (the gateway's argv log carries the shipped scene
+  asset) → thread record with both counts, agreeing
+  deltas, the image field (a real file on disk), and
+  the receipt's proposal reference (record/index/ask);
+  no-script card → no execution at either lane, no
+  note; gateway failure (FAKE_BLENDER_FAIL) → named
+  gateway refusal, no success-dressed note, proposal
+  unmarked, retry after the fix assembles; engine
+  failure (FORMA_FAKE_FAIL) → named engine refusal,
+  gateway never reached; Blender absent (seam pointed
+  at nothing) → "Blender absent" in the thread.
+- The press itself is proven in the rig
+  (tests/test_forma_assemble_actuation.py, the H2 pair
+  on the harness kit): floor — the assemble binding is
+  in the shipped QML; proof — Panel.qml driven from a
+  fixture copy with a stub forma-chat, assembleProposal
+  invoked, the stub's argv record on disk reads
+  "assemble rec-fixture 0"; negative control — the
+  binding stripped, the same drive actuates nothing.
+  The QML load gate stays green on the edited panel.
+- Named for v2, not built: assembling a KERNEL-lane
+  derivation from a chat card (the gateway fed by the
+  bridge's GLB, with the two-engine agreement verdict in
+  the note); placement/scene direction on the card (the
+  gateway's scene is the shipped asset's fixed frame
+  today); an assembly's re-render at a chosen size.
+- QML rendering: UNVERIFIED until the founder's box,
+  as every wave before (H9 — rig proof stated as rig
+  proof). Suite tallies and the fresh-clone proof ride
+  the ship commit.

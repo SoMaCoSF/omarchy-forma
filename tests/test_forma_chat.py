@@ -6,7 +6,10 @@
 # a fake tesserax (stdlib http.server), proposal extraction
 # per kind, and the tap discipline: applying a script never
 # runs it, a run executes only through the tap verb, and a
-# geometry proposal can never execute. The lane fixtures
+# geometry proposal never executes from a reply — its one
+# execution path is the person's Assemble tap (v0.5.0),
+# covered by the AssembleTests below against the stub lane
+# and the stub gateway. The lane fixtures
 # cover the connection check in its three states (down /
 # unreachable-model / serving) with the talk check and the
 # serve-log check, probe and chat held to full-block
@@ -64,6 +67,17 @@ REPLY_WITH_PROPOSALS = """Here is a flange variant and the next steps.
 
 ```forma-proposal
 {"kind": "teleport", "where": "mars"}
+```
+"""
+
+REPLY_WITH_ASSEMBLY = """Two designs for the rack row.
+
+```forma-proposal
+{"kind": "geometry", "label": "flange plate, derived", "detail": "Assemble the derived flange plate into the rack-row scene.", "script": "part = box(2, 1, 0.5)"}
+```
+
+```forma-proposal
+{"kind": "geometry", "label": "hall rack row, whole", "detail": "Assemble the whole rack row at its recorded placement."}
 ```
 """
 
@@ -462,12 +476,192 @@ class ProposalActionTests(ChatEnvCase):
         result = self.chat_json("run", self.record_id, "2")
         self.assertFalse(result["ok"])
         self.assertTrue(result["design"])
-        self.assertIn("not built into this plugin", result["reason"])
+        # The run verb refuses geometry by kind; the refusal
+        # names the proposal's own execution path — the
+        # Assemble tap — instead of running anything.
+        self.assertIn("Assemble in Blender", result["reason"])
         # Nothing ran, and no note claims a run.
         self.assertEqual(self.argv_log_text(), before)
         conv = [i for i in self.thread_items()
                 if i["kind"] == "conversation"][0]
         self.assertFalse(conv["proposals"][2]["ran"])
+        self.assertFalse(conv["proposals"][2]["assembled"])
+
+
+class AssembleTests(ChatEnvCase):
+    """The Assemble tap (v0.5.0): a geometry proposal
+    carrying a script executes through BOTH lanes on the
+    tap — forma-run eval (the engine receipt), then the
+    gateway on the derived GLB — and the outcome lands in
+    the thread as a typed note. The stub lane is
+    FakeTessera; the stub gateway is the suite's fake
+    blender behind bin/forma-blender's FORMA_BLENDER_BIN
+    seam. A card without a script offers no execution; a
+    failure at either stage lands as its named refusal."""
+
+    ASK = "assemble the flange plate"
+
+    def setUp(self):
+        super().setUp()
+        self.install_ok()
+        FakeTessera.bodies = []
+        FakeTessera.reply_text = REPLY_WITH_ASSEMBLY
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          FakeTessera)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(self.port))
+        # The stub gateway: the fake blender on the seam.
+        self.blenderdir = os.path.join(self.tmp.name,
+                                       "blenderbin")
+        os.makedirs(self.blenderdir)
+        fake = os.path.join(self.blenderdir, "blender")
+        shutil.copy(os.path.join(FIXTURES, "fake-blender"), fake)
+        os.chmod(fake, 0o755)
+        self.blender_argv = os.path.join(self.tmp.name,
+                                         "blender-argv.log")
+        self.env["FORMA_BLENDER_BIN"] = fake
+        self.env["BLENDER_FAKE_ARGV_LOG"] = self.blender_argv
+        events = self.chat_events("ask", self.ASK)
+        self.assertEqual(events[-1]["event"], "done")
+        conv = [i for i in self.thread_items()
+                if i["kind"] == "conversation"][0]
+        self.record_id = conv["id"]
+        self.assertEqual([p["kind"] for p in conv["proposals"]],
+                         ["geometry", "geometry"])
+
+    def tearDown(self):
+        self.server.shutdown()
+        super().tearDown()
+
+    def blender_argv_text(self):
+        if not os.path.exists(self.blender_argv):
+            return ""
+        with open(self.blender_argv, encoding="utf-8") as fh:
+            return fh.read()
+
+    def notes(self):
+        return [i for i in self.thread_items()
+                if i["kind"] == "note"]
+
+    def conversation(self):
+        return [i for i in self.thread_items()
+                if i["kind"] == "conversation"][0]
+
+    def test_assemble_tap_runs_both_lanes_into_the_thread(self):
+        result = self.chat_json("assemble", self.record_id, "0")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["action"], "assemble")
+        # The gateway was driven with the shipped scene asset.
+        self.assertIn("forma_blender_assemble.py",
+                      self.blender_argv_text())
+        # The thread record: both counts, the deltas named.
+        self.assertTrue(
+            self.conversation()["proposals"][0]["assembled"])
+        notes = self.notes()
+        asm = [n for n in notes
+               if "assembled in Blender" in n["text"]]
+        self.assertEqual(len(asm), 1)
+        text = asm[0]["text"]
+        self.assertIn("forma (engine receipt): watertight yes "
+                      "· 8 verts / 6 faces", text)
+        self.assertIn("blender (gateway): ASSEMBLED · 1 mesh "
+                      "· 8 verts / 6 faces", text)
+        self.assertIn("faces agree: 6 = 6", text)
+        self.assertIn("verts agree: 8 = 8", text)
+        # The image field is the gateway envelope's own png,
+        # and the file is on disk.
+        self.assertTrue(asm[0]["png"].endswith(".png"))
+        self.assertTrue(os.path.isfile(asm[0]["png"]))
+        self.assertEqual(result["png"], asm[0]["png"])
+        # The run's receipt carries the proposal's thread
+        # reference: which record, which proposal, which ask.
+        with open(result["receipt"], encoding="utf-8") as fh:
+            ref = json.load(fh)["proposal"]
+        self.assertEqual(ref["record"], self.record_id)
+        self.assertEqual(ref["index"], 0)
+        self.assertEqual(ref["ask"], self.ASK)
+        # A second tap refuses: the assembly already happened.
+        again = self.chat_json("assemble", self.record_id, "0")
+        self.assertFalse(again["ok"])
+        self.assertIn("already assembled", again["reason"])
+
+    def test_no_script_card_offers_no_execution(self):
+        # Validation dropped the absent script: the card is a
+        # design card, and the verb refuses it by that name.
+        self.assertNotIn("script",
+                         self.conversation()["proposals"][1])
+        result = self.chat_json("assemble", self.record_id, "1")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["design"])
+        self.assertIn("no runnable script", result["reason"])
+        # Nothing ran at either lane, and no note landed.
+        self.assertEqual(self.blender_argv_text(), "")
+        self.assertEqual(self.notes(), [])
+        self.assertFalse(
+            self.conversation()["proposals"][1]["assembled"])
+
+    def test_gateway_failure_lands_as_named_refusal(self):
+        self.env["FAKE_BLENDER_FAIL"] = "1"
+        result = self.chat_json("assemble", self.record_id, "0")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["stage"], "gateway")
+        notes = self.notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("assembly refused at the gateway stage",
+                      notes[0]["text"])
+        # No note dresses the partial result as success, and
+        # the refusal does not mark the proposal assembled.
+        self.assertFalse(any("assembled in Blender" in n["text"]
+                             for n in notes))
+        self.assertFalse(
+            self.conversation()["proposals"][0]["assembled"])
+        # The tap can be pressed again once the gateway
+        # answers — and then it assembles.
+        del self.env["FAKE_BLENDER_FAIL"]
+        retry = self.chat_json("assemble", self.record_id, "0")
+        self.assertTrue(retry["ok"], retry)
+        self.assertTrue(
+            self.conversation()["proposals"][0]["assembled"])
+
+    def test_engine_failure_lands_as_named_refusal(self):
+        self.env["FORMA_FAKE_FAIL"] = "1"
+        result = self.chat_json("assemble", self.record_id, "0")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["stage"], "engine")
+        notes = self.notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("assembly refused at the engine stage",
+                      notes[0]["text"])
+        # The gateway was never reached.
+        self.assertEqual(self.blender_argv_text(), "")
+        self.assertFalse(
+            self.conversation()["proposals"][0]["assembled"])
+
+    def test_blender_absent_is_named(self):
+        self.env["FORMA_BLENDER_BIN"] = os.path.join(
+            self.tmp.name, "no-blender-here")
+        result = self.chat_json("assemble", self.record_id, "0")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["stage"], "gateway")
+        notes = self.notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Blender absent", notes[0]["text"])
+        self.assertFalse(
+            self.conversation()["proposals"][0]["assembled"])
+
+    def test_panel_carries_the_assemble_tap(self):
+        with open(os.path.join(PLUGIN, "Panel.qml")) as fh:
+            qml = fh.read()
+        self.assertIn("Assemble in Blender", qml)
+        self.assertIn('"assemble"', qml)
+        self.assertIn("chatImageNonce", qml)
+        # The press exists only on a card carrying a script:
+        # the row's visibility is gated on the script field.
+        self.assertIn('typeof modelData.prop.script === "string"',
+                      qml)
 
 
 class ServerDownTests(ChatEnvCase):

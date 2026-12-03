@@ -44,7 +44,10 @@ import qs.Commons
 // each turn from this surface's state (current script, latest
 // run receipts) and renders the model's typed proposals as
 // tap-to-execute cards. Geometry proposals are design cards
-// for the headless Blender lane and never execute here.
+// for the headless Blender lane: one carrying a script offers
+// an Assemble tap — the person's tap runs it through the
+// engine and the Python gateway, and the ASSEMBLED receipt
+// lands in the thread; the model itself executes nothing.
 //
 // Tabs (SOM-DOC-11039, Panel Standard B1): the panel's groups
 // are tab seats — Server (engine install + forma-server
@@ -105,6 +108,13 @@ Item {
   property bool runImageError: false
   property int runImageNonce: 0
   property bool runFinished: false
+  // The chat thread's image nonce (v0.5.0): an assembly
+  // note's render shows inline in the thread under the
+  // same cache discipline as the SEE block — the source
+  // carries this nonce, bumped on every thread load, and
+  // the Image caches nothing, so a note can never be
+  // answered with an earlier render's pixels.
+  property int chatImageNonce: 0
 
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("."))
@@ -186,7 +196,7 @@ Item {
       var rec = root.chatThread[i]
       if (rec.kind === "note") {
         rows.push({ rowKind: "note", text: rec.text || "",
-                    ts: rec.ts || "" })
+                    ts: rec.ts || "", png: rec.png || "" })
         continue
       }
       rows.push({ rowKind: "exchange", prompt: rec.prompt || "",
@@ -234,10 +244,11 @@ Item {
   // The chat talks to the local Tessera model through
   // bin/forma-chat, which assembles each turn from THIS
   // surface's state (current script + latest run receipts).
-  // Proposals in a reply are offers: applying a script and
-  // running a run are separate taps below, executed by this
-  // plugin's own verbs; geometry proposals are design cards
-  // and have no run path at all.
+  // Proposals in a reply are offers: applying a script,
+  // running a run, and assembling a geometry proposal are
+  // separate taps below, executed by this plugin's own
+  // verbs. A geometry proposal has no run path; its path is
+  // the Assemble tap, and only when it carries a script.
 
   function loadThread() {
     if (chatThreadProcess.running) return
@@ -288,6 +299,33 @@ Item {
       String(recordId), String(prop.index), "--script",
       scriptField.text]
     chatActionProcess.running = true
+  }
+
+  // The Assemble tap (v0.5.0): the geometry proposal's
+  // execution path. No script argument — the proposal
+  // carries its own script; the verb runs it through the
+  // engine and the Blender gateway, and the outcome (the
+  // ASSEMBLED note, or its named refusal) lands in the
+  // thread, which the action process reloads on completion.
+  function assembleProposal(recordId, prop) {
+    if (chatActionProcess.running) return
+    chatActionProcess.command = [chatPath, "assemble",
+      String(recordId), String(prop.index)]
+    chatActionProcess.running = true
+  }
+
+  // An assembly's render joins the Script tab's SEE block
+  // under its discipline: the path is the gateway
+  // envelope's own png field (carried on the action result
+  // as r.png), never a path reconstructed here.
+  function finishAssembleImage(r) {
+    if (!r || !r.ok || typeof r.png !== "string"
+        || r.png === "") return
+    root.runImagePath = r.png
+    root.runImageName = r.png.split("/").pop()
+    root.runImageError = false
+    root.runImageNonce = root.runImageNonce + 1
+    root.runFinished = true
   }
 
   // Host-initiated close (`shell hide`): flip visibility
@@ -708,16 +746,21 @@ Item {
       waitForEnd: true
       onStreamFinished: function (text) {
         var r = root.parseJson(text)
-        if (r && r.records) root.chatThread = r.records
+        if (r && r.records) {
+          root.chatThread = r.records
+          root.chatImageNonce = root.chatImageNonce + 1
+        }
       }
     }
   }
 
-  // One process for both proposal taps (apply-script and run):
-  // an apply result carries the script payload, which lands in
-  // the editor HERE — the panel owns the editor, the verb only
-  // validated and recorded the tap. A run result's receipt is
-  // already in the thread as a system note; reloading shows it.
+  // One process for the proposal taps (apply-script, run,
+  // assemble): an apply result carries the script payload,
+  // which lands in the editor HERE — the panel owns the
+  // editor, the verb only validated and recorded the tap. A
+  // run or assembly result's receipt is already in the
+  // thread as a system note; reloading shows it. An
+  // assembly's render also joins the Script tab's SEE block.
   Process {
     id: chatActionProcess
     running: false
@@ -734,6 +777,8 @@ Item {
         } else if (r && r.ok === false && r.reason) {
           root.showResult(String(r.reason), true)
         }
+        if (r && r.ok && r.action === "assemble")
+          root.finishAssembleImage(r)
         loadThread()
         probe.refresh()
       }
@@ -1377,7 +1422,7 @@ Item {
 
               Text {
                 Layout.fillWidth: true
-                text: "The native chat call on the forma surface (SOM-DOC-11018): every ask carries this panel's own state — the current script and the latest run receipts — so the model answers about THIS geometry, with its measured verdicts. Proposals in a reply are offers: applying a script and running a run are separate taps, and geometry proposals are design cards for the headless Blender lane — they state what that lane would invoke and never execute here."
+                text: "The native chat call on the forma surface (SOM-DOC-11018): every ask carries this panel's own state — the current script and the latest run receipts — so the model answers about THIS geometry, with its measured verdicts. Proposals in a reply are offers: applying a script, running a run, and assembling a geometry proposal are separate taps. A geometry proposal is a design card for the headless Blender lane; one carrying a script offers the Assemble tap — your tap runs it through the engine and the gateway, the ASSEMBLED receipt and the render land in this thread, and the model itself never executes anything."
                 color: Qt.darker(Color.foreground, 1.5)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
@@ -1448,6 +1493,61 @@ Item {
                     color: Qt.darker(Color.foreground, 1.3)
                     font.pixelSize: Style.font.caption
                     wrapMode: Text.Wrap
+                  }
+
+                  // An assembly note's render, inline
+                  // (v0.5.0): the path is the gateway
+                  // envelope's own png field, carried on the
+                  // note record — never a runs/ path
+                  // reconstructed here — under the SEE
+                  // block's cache discipline (per-load nonce
+                  // in the source, cache off). A render that
+                  // cannot load falls back to naming the
+                  // file, never to a stale picture.
+                  ColumnLayout {
+                    id: noteImg
+                    Layout.fillWidth: true
+                    visible: modelData.rowKind === "note"
+                      && String(modelData.png || "") !== ""
+                    spacing: Style.space(4)
+                    property bool imgFailed: false
+
+                    Rectangle {
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: 240
+                      visible: !noteImg.imgFailed
+                      color: "#0b0e0d"
+                      radius: Style.cornerRadius
+                      border.color: Qt.darker(Color.foreground, 1.8)
+
+                      Image {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        source: String(modelData.png || "") !== ""
+                          ? "file://" + String(modelData.png)
+                            + "?run=" + root.chatImageNonce
+                          : ""
+                        fillMode: Image.PreserveAspectFit
+                        cache: false
+                        asynchronous: true
+                        onStatusChanged: {
+                          if (status === Image.Error)
+                            noteImg.imgFailed = true
+                        }
+                      }
+                    }
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: noteImg.imgFailed
+                        ? "the assembly's render did not load in the panel — the file is "
+                          + String(modelData.png || "")
+                        : String(modelData.png || "").split("/").pop()
+                      color: Qt.darker(Color.foreground, 1.5)
+                      font.pixelSize: Style.font.caption
+                      font.family: "monospace"
+                      wrapMode: Text.Wrap
+                    }
                   }
 
                   // Exchange: the person's words.
@@ -1543,13 +1643,43 @@ Item {
                         Layout.fillWidth: true
                         visible: modelData.prop && modelData.prop.kind === "geometry"
                         text: modelData.prop
-                          ? String(modelData.prop.detail || "")
-                            + "\nWould invoke: " + String(modelData.prop.wouldInvoke || "")
-                            + " — design only; there is no run button because that pipe is not built into this plugin."
+                          ? (typeof modelData.prop.script === "string"
+                              && modelData.prop.script !== ""
+                            ? String(modelData.prop.detail || "")
+                              + "\nYour tap runs this proposal's script through bin/forma-run eval and the derived GLB through the Blender gateway (bin/forma-blender): the engine receipt and Blender's ASSEMBLED counts land in this thread, with the render."
+                            : String(modelData.prop.detail || "")
+                              + "\nWould invoke: " + String(modelData.prop.wouldInvoke || "")
+                              + " — this card carries no runnable script, so there is no Assemble button.")
                           : ""
                         color: Qt.darker(Color.foreground, 1.3)
                         font.pixelSize: Style.font.caption
                         wrapMode: Text.Wrap
+                      }
+
+                      RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.space(8)
+                        visible: modelData.prop && modelData.prop.kind === "geometry"
+                          && typeof modelData.prop.script === "string"
+                          && modelData.prop.script !== ""
+
+                        Button {
+                          text: modelData.prop && modelData.prop.assembled
+                            ? "Assembled" : "Assemble in Blender"
+                          enabled: modelData.prop && !modelData.prop.assembled
+                            && !chatActionProcess.running
+                          onClicked: root.assembleProposal(modelData.recordId, modelData.prop)
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          text: modelData.prop && modelData.prop.assembled
+                            ? "assembled — the receipt and the render are in this thread"
+                            : "your tap is the act — the model proposed it; nothing runs from the reply alone"
+                          color: Qt.darker(Color.foreground, 1.6)
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.Wrap
+                        }
                       }
 
                       RowLayout {
