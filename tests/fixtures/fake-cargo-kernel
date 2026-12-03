@@ -1,0 +1,15 @@
+#!/bin/bash
+# Fake cargo for the kernel-lane install tests:
+# `cargo build --release` materializes
+# target/release/forma-og-bridge from $FAKE_BRIDGE_SRC (the
+# fake-og-bridge fixture). Everything else is a no-op success.
+set -u
+for a in "$@"; do
+  if [[ $a == "build" ]]; then
+    mkdir -p target/release
+    cp "${FAKE_BRIDGE_SRC:?FAKE_BRIDGE_SRC not set}" \
+      target/release/forma-og-bridge
+    chmod +x target/release/forma-og-bridge
+  fi
+done
+exit 0

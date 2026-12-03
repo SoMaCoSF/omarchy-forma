@@ -27,15 +27,25 @@
 # settings (bin/forma-state); --strict / --no-strict on this
 # command line wins for the one run.
 #
+# --kernel (eval only) adds the second derivation lane: the
+# OpenGeometry kernel beside forma (kernel-lane/README.md).
+# The script is translated to a kernel recipe (v1: the box
+# family — box | shell | cut(box)); anything outside v1 is
+# REFUSED for the kernel lane with the reason, never silently
+# approximated. Both lanes' measured receipts and the
+# agreement verdict land in the envelope's "kernel" block —
+# and therefore in the persisted run receipt.
+#
 # Usage:
 #   forma-run eval|render|draw [--script-file PATH | --script TEXT]
-#                              [--strict | --no-strict]
+#                              [--strict | --no-strict] [--kernel]
 # Script defaults to stdin. --script TEXT is the panel's path
 # (one argv element, newlines intact). Exit 0 whenever an
 # envelope is printed; 2 on usage error (no envelope).
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -63,6 +73,365 @@ def load_settings():
         return {}
 
 
+# ----------------------------------------------------------------
+# Kernel lane: translator (Forma-Pipe v1 box family -> kernel
+# recipe) + bridge invocation + agreement grading.
+# ----------------------------------------------------------------
+
+KERNEL_PIN = "61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"
+VOL_TOL_REL = 1e-6
+BBOX_TOL = 1e-6
+
+
+class _Refuse(Exception):
+    """The translator refuses this script for the kernel lane."""
+
+
+_NUM_RE = re.compile(r"^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+_CALL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$", re.DOTALL)
+_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", re.DOTALL)
+_KWARG_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _split_top(text, sep):
+    """Split on sep at paren/bracket depth 0."""
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
+
+
+def _statements(script_text):
+    """Group physical lines into statements: a line whose first
+    non-space character is '|' continues the previous statement
+    (Forma-Pipe's multi-line chain style)."""
+    stmts, cur = [], None
+    for raw in (script_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("|") and cur is not None:
+            cur += " " + line
+        else:
+            if cur is not None:
+                stmts.append(cur)
+            cur = line
+    if cur is not None:
+        stmts.append(cur)
+    return stmts
+
+
+def _num(raw, ctx):
+    raw = raw.strip()
+    if not _NUM_RE.match(raw):
+        raise _Refuse(f"{ctx}: '{raw}' is not a numeric literal — "
+                      "the v1 translator takes literals only")
+    return float(raw)
+
+
+def _tuple3(raw, ctx):
+    raw = raw.strip()
+    if not (raw.startswith("(") and raw.endswith(")")):
+        raise _Refuse(f"{ctx}: expected an (x, y, z) tuple, got '{raw}'")
+    parts = _split_top(raw[1:-1], ",")
+    if len(parts) != 3:
+        raise _Refuse(f"{ctx}: expected 3 components, got '{raw}'")
+    return [_num(p, ctx) for p in parts]
+
+
+def _parse_args(args_text):
+    """Split a call's argument text into (positional, kwargs),
+    each still raw text."""
+    pos, kw = [], {}
+    if args_text.strip():
+        for piece in _split_top(args_text, ","):
+            piece = piece.strip()
+            if not piece:
+                continue
+            depth, eq = 0, -1
+            for i, ch in enumerate(piece):
+                if ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth -= 1
+                elif ch == "=" and depth == 0:
+                    eq = i
+                    break
+            key = piece[:eq].strip() if eq > 0 else ""
+            if eq > 0 and _KWARG_RE.match(key):
+                kw[key] = piece[eq + 1:].strip()
+            else:
+                pos.append(piece)
+    return pos, kw
+
+
+def _call(text, ctx):
+    m = _CALL_RE.match(text.strip())
+    if not m:
+        raise _Refuse(f"{ctx}: '{text.strip()[:60]}' is not a call "
+                      "the v1 translator reads")
+    return m.group(1), m.group(2)
+
+
+def _box_spec(args_text, ctx):
+    pos, kw = _parse_args(args_text)
+    if len(pos) != 3:
+        raise _Refuse(f"{ctx}: box takes 3 size literals, "
+                      f"got {len(pos)}")
+    size = [_num(p, ctx) for p in pos]
+    for key in kw:
+        if key not in ("at", "z0"):
+            raise _Refuse(f"{ctx}: box kwarg '{key}' is outside the "
+                          "v1 translator (at / z0 only)")
+    center = [0.0, 0.0, 0.0]
+    if "at" in kw:
+        center = _tuple3(kw["at"], ctx + " at=")
+    if "z0" in kw:
+        # z0 names the BOTTOM face; the centre rides half the
+        # height above it (forma's own placement rule).
+        center[2] = _num(kw["z0"], ctx + " z0=") + size[2] / 2.0
+    return {"size": size, "center": center}
+
+
+def translate_script(script_text):
+    """Translate a Forma-Pipe script into a kernel recipe.
+    Returns {"recipe": {...}, "part": name|None, "notes": [...]}.
+    Raises _Refuse with the reason for anything outside v1."""
+    stmts = _statements(script_text)
+    if not stmts:
+        raise _Refuse("the script is empty")
+    if len(stmts) > 1:
+        raise _Refuse(f"the script has {len(stmts)} statements — "
+                      "the v1 kernel lane derives one box-family "
+                      "solid from one statement")
+    stmt = stmts[0]
+    part = None
+    m = _ASSIGN_RE.match(stmt)
+    if m:
+        part = m.group(1)
+        stmt = m.group(2).strip()
+    segments = [s.strip() for s in _split_top(stmt, "|")]
+    segments = [s for s in segments if s]
+    if not segments:
+        raise _Refuse("the statement is empty")
+    name, args = _call(segments[0], "base")
+    if name != "box":
+        raise _Refuse(f"base primitive '{name}' is outside the "
+                      "kernel lane v1 — the box family only "
+                      "(box | shell | cut(box))")
+    base = _box_spec(args, "box")
+    recipe = {"base": base, "ops": []}
+    notes = []
+    plain = True
+    for seg in segments[1:]:
+        name, args = _call(seg, "op")
+        if name == "bevel":
+            raise _Refuse(
+                "bevel(...) has no kernel equivalent: the "
+                "OpenGeometry modifying set is boolean-only (no "
+                "chamfer/fillet op) — refusing rather than "
+                "approximating the bevel")
+        if name in ("mat", "color", "material"):
+            notes.append(f"{name}(...) noted and passed over — "
+                         "material only, no geometry effect")
+            continue
+        if name in ("cut", "sub", "diff"):
+            pos, kw = _parse_args(args)
+            if len(pos) != 1:
+                raise _Refuse(f"{name}(...): v1 takes exactly "
+                              "one cutter")
+            cname, cargs = _call(pos[0], name)
+            if cname != "box":
+                raise _Refuse(
+                    f"{name}({cname}(...)): v1 cuts with box "
+                    "cutters only — a kernel primitive would not "
+                    "be forma's polyhedral cutter (representation "
+                    "divergence, not a translation)")
+            spec = _box_spec(cargs, name + " cutter")
+            for key in kw:
+                if key != "at":
+                    raise _Refuse(f"{name} kwarg '{key}' is "
+                                  "outside v1")
+            if "at" in kw:
+                spec["center"] = _tuple3(kw["at"], name + " at=")
+            recipe["ops"].append({"op": "cut", **spec})
+            plain = False
+            continue
+        if name == "shell":
+            if not plain:
+                raise _Refuse("shell after another op: v1 shells "
+                              "the plain base box only")
+            pos, kw = _parse_args(args)
+            t_raw = (kw.get("t") or kw.get("thickness")
+                     or kw.get("wall")
+                     or (pos[0] if pos else None))
+            if t_raw is None:
+                raise _Refuse("shell(...): missing wall thickness")
+            t = _num(t_raw, "shell")
+            ot_raw = (kw.get("open_top")
+                      or (pos[1] if len(pos) > 1 else None))
+            open_top = True  # forma's own default
+            if ot_raw is not None:
+                low = ot_raw.strip().lower()
+                if low not in ("true", "false"):
+                    raise _Refuse(f"shell open_top: '{ot_raw}' is "
+                                  "not a boolean literal")
+                open_top = low == "true"
+            recipe["ops"].append({"op": "shell", "t": t,
+                                  "open_top": open_top, **base})
+            plain = False
+            continue
+        if name in ("add", "union", "intersect"):
+            raise _Refuse(f"{name}(...) is outside the v1 kernel "
+                          "lane (subtraction only)")
+        raise _Refuse(f"op '{name}' is outside the kernel lane v1 "
+                      "(box | shell | cut(box) | mat)")
+    return {"recipe": recipe, "part": part, "notes": notes}
+
+
+def _assigned_part(script_text):
+    try:
+        stmts = _statements(script_text)
+        if len(stmts) == 1:
+            m = _ASSIGN_RE.match(stmts[0])
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def parse_forma_measures(stdout_text, part):
+    """The exported part's measured invariants from forma eval
+    --json stdout (an Observation: parts {name: invariants}).
+    None when the output carries nothing parseable."""
+    try:
+        obs = json.loads(stdout_text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obs, dict):
+        return None
+    parts = obs.get("parts")
+    if not isinstance(parts, dict) or not parts:
+        return None
+    inv = None
+    if part and part in parts:
+        inv = parts[part]
+    elif len(parts) == 1:
+        inv = next(iter(parts.values()))
+    if not isinstance(inv, dict) or "volume" not in inv:
+        return None
+    return {
+        "volume": inv.get("volume"),
+        "bbox_min": inv.get("bbox_min"),
+        "bbox_max": inv.get("bbox_max"),
+        "watertight": inv.get("watertight"),
+        "non_manifold_edges": inv.get("non_manifold_edges"),
+        "verts": inv.get("verts"),
+        "faces": inv.get("faces"),
+    }
+
+
+def kernel_bridge():
+    return os.path.join(state_dir(), "bin", "forma-og-bridge")
+
+
+def kernel_installed():
+    return (os.path.isfile(kernel_bridge())
+            and os.access(kernel_bridge(), os.X_OK))
+
+
+def run_kernel_lane(script_text, forma_measures, glb_path):
+    """Derive the script through the kernel lane and grade the
+    two lanes' agreement. Returns the envelope's kernel block."""
+    try:
+        t = translate_script(script_text)
+    except _Refuse as r:
+        return {"status": "refused", "reason": str(r)}
+    if not kernel_installed():
+        return {"status": "unavailable",
+                "reason": "the kernel lane is not installed — run "
+                          "bin/forma-kernel-install (it builds "
+                          "the OpenGeometry bridge at its pin)"}
+    recipe = dict(t["recipe"])
+    recipe["glb"] = glb_path
+    started = time.time()
+    try:
+        proc = subprocess.run([kernel_bridge()],
+                              input=json.dumps(recipe),
+                              capture_output=True, text=True,
+                              timeout=TIMEOUT_SEC)
+        result = json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        return {"status": "failed",
+                "reason": f"the kernel bridge exceeded "
+                          f"{TIMEOUT_SEC}s and was stopped"}
+    except (ValueError, OSError) as e:
+        return {"status": "failed",
+                "reason": f"the kernel bridge did not answer "
+                          f"readably: {e}"}
+    if not isinstance(result, dict) or not result.get("ok"):
+        err = result.get("error") if isinstance(result, dict) else None
+        return {"status": "failed",
+                "reason": err or "the kernel bridge failed"}
+    lane = {
+        "volume": result.get("volume"),
+        "area": result.get("area"),
+        "bbox_min": (result.get("bbox") or {}).get("min"),
+        "bbox_max": (result.get("bbox") or {}).get("max"),
+        "valid": result.get("valid"),
+        "closed": result.get("closed"),
+        "verts": result.get("verts"),
+        "faces": result.get("faces"),
+        "glb_bytes": result.get("glb_bytes"),
+        "pin": (result.get("kernel") or {}).get("pin"),
+        "crate_version": (result.get("kernel") or {}).get("version"),
+        "ms": int((time.time() - started) * 1000),
+    }
+    block = {"status": "compared", "kernel_lane": lane,
+             "notes": t["notes"]}
+    if forma_measures is None:
+        block["status"] = "unmeasured"
+        block["reason"] = ("forma's eval output carried no "
+                           "parseable measurements for the "
+                           "exported part — the kernel lane "
+                           "derived, but there is nothing to "
+                           "grade it against")
+        return block
+    block["forma"] = forma_measures
+    dvol = lane["volume"] - forma_measures["volume"]
+    dbbox = 0.0
+    for a, b in zip((lane["bbox_min"] or []) + (lane["bbox_max"] or []),
+                    (forma_measures["bbox_min"] or [])
+                    + (forma_measures["bbox_max"] or [])):
+        dbbox = max(dbbox, abs(a - b))
+    block["delta"] = {"volume": dvol, "bbox_max_abs": dbbox}
+    problems = []
+    if abs(dvol) > VOL_TOL_REL * max(1.0, abs(forma_measures["volume"])):
+        problems.append(f"volume delta {dvol:.3e} exceeds the "
+                        f"{VOL_TOL_REL:.0e} relative band")
+    if dbbox > BBOX_TOL:
+        problems.append(f"bbox delta {dbbox:.3e} exceeds "
+                        f"{BBOX_TOL:.0e}")
+    if forma_measures.get("watertight") is not True:
+        problems.append("forma's solid is not watertight")
+    if not lane["valid"] or not lane["closed"]:
+        problems.append("the kernel's solid is not valid + closed")
+    block["verdict"] = "PASS" if not problems else "DIVERGED"
+    if problems:
+        block["problems"] = problems
+    return block
+
+
 def forma_bin():
     return os.path.join(state_dir(), "bin", "forma")
 
@@ -84,7 +453,8 @@ def write_receipt(runs_dir, stamp, envelope):
         return None
 
 
-def run(subcommand, script_text, strict=None, script_file=None):
+def run(subcommand, script_text, strict=None, script_file=None,
+        kernel=False):
     """Execute one forma run; return the envelope dict."""
     if subcommand not in ("eval", "render", "draw"):
         return {"ok": False,
@@ -167,21 +537,61 @@ def run(subcommand, script_text, strict=None, script_file=None):
     elif not outputs:
         envelope["error"] = (f"forma {subcommand} exited 0 but "
                              "produced no output file")
+    if kernel:
+        # Attached BEFORE the receipt is written, so the
+        # persisted receipt carries both lanes + the verdict.
+        envelope["kernel"] = _kernel_block(
+            subcommand, ok, script_text, script_file, stdout,
+            runs, stamp)
+        lane_glb = os.path.join(runs, f"{stamp}.kernel.glb")
+        if (envelope["kernel"].get("status") == "compared"
+                and os.path.isfile(lane_glb)):
+            outputs.append({"kind": "kernel-glb", "path": lane_glb,
+                            "bytes": os.path.getsize(lane_glb)})
     receipt = write_receipt(runs, stamp, envelope)
     if receipt:
         envelope["receipt"] = receipt
     return envelope
 
 
+def _kernel_block(subcommand, forma_ok, script_text, script_file,
+                  stdout, runs, stamp):
+    """The kernel-lane block for one run: refused / skipped /
+    compared, with the reason whenever it is not a comparison."""
+    if subcommand != "eval":
+        return {"status": "refused",
+                "reason": "--kernel compares geometry on eval "
+                          "runs only"}
+    if not forma_ok:
+        return {"status": "skipped",
+                "reason": "the forma lane failed; no comparison "
+                          "was run"}
+    lane_script = script_text
+    if script_file:
+        try:
+            with open(script_file, encoding="utf-8") as fh:
+                lane_script = fh.read()
+        except OSError:
+            return {"status": "failed",
+                    "reason": "the run's script could not be read "
+                              "back for translation"}
+    measures = parse_forma_measures(stdout,
+                                    _assigned_part(lane_script))
+    glb_path = os.path.join(runs, f"{stamp}.kernel.glb")
+    return run_kernel_lane(lane_script, measures, glb_path)
+
+
 def main(argv):
     args = list(argv)
     if not args:
         print("usage: forma-run eval|render|draw "
-              "[--script-file PATH] [--strict | --no-strict]",
+              "[--script-file PATH] [--strict | --no-strict] "
+              "[--kernel]",
               file=sys.stderr)
         return 2
     subcommand = args.pop(0)
     strict = None
+    kernel = False
     script_file = None
     script_text = None
     i = 0
@@ -190,6 +600,8 @@ def main(argv):
             strict = True
         elif args[i] == "--no-strict":
             strict = False
+        elif args[i] == "--kernel":
+            kernel = True
         elif args[i] == "--script-file" and i + 1 < len(args):
             script_file = args[i + 1]
             i += 1
@@ -204,7 +616,7 @@ def main(argv):
     if not script_file and script_text is None:
         script_text = sys.stdin.read()
     envelope = run(subcommand, script_text, strict=strict,
-                   script_file=script_file)
+                   script_file=script_file, kernel=kernel)
     print(json.dumps(envelope))
     return 0
 

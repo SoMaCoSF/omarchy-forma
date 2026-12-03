@@ -9,7 +9,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.3.0
+- **Version:** 0.4.0
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
@@ -40,6 +40,22 @@ headless-Blender stack.
   The script and its artifacts are kept together in the state
   dir's `runs/` folder, and every run reports a typed result —
   a failure shows its exit code and stderr, never silence.
+- **Derives through a second engine — the kernel lane.**
+  The OpenGeometry kernel (harvested with Ploterr,
+  SOM-DOC-10902) sits beside forma the way it sits beside a
+  host in the kernel-beside-host topology (SOM-DOC-10905):
+  **Eval + Kernel lane** translates the script to a kernel
+  recipe (v1: the box family — `box | shell | cut(box)`),
+  derives it through the kernel behind the forma-og-bridge
+  process boundary, and the run output + receipt carry both
+  lanes' measurements and the agreement verdict. Anything
+  outside v1 — `bevel`, cylinder cutters, unions, transforms —
+  is refused for the kernel lane with the reason, never
+  silently approximated. The kernel is MPL-2.0, pinned at
+  61c05b1, wrapped unmodified as a Cargo git dependency
+  (WRAP, DON'T FORK); `kernel-lane/README.md` is the seam's
+  full record, and BUILD.md (v0.4.0) holds the two-engine
+  battery that admitted the lane.
 - **Owns the forma-server lifecycle.** forma ships an opt-in
   HTTP worker (`GET /health`, `GET /spec`, `POST /v1/eval`,
   `POST /v1/process`). Start/Stop live here; it binds loopback
@@ -91,7 +107,11 @@ editing, ever.
 State lives in `~/.local/state/omarchy/forma/`: the pinned
 checkout (`src/`), the built binaries (`bin/`), the install
 receipt (`install.json`), panel settings (`ui-state.json`),
-the server pidfile/log, and run records (`runs/`).
+the server pidfile/log, run records (`runs/`), and the
+kernel lane's own pieces — the bridge crate's build tree
+(`kernel-src/`), its binary (`bin/forma-og-bridge`), its
+install receipt (`kernel-install.json`), and each compared
+run's kernel GLB (`runs/<stamp>.kernel.glb`).
 
 ## Verbs (bin/)
 
@@ -100,7 +120,8 @@ the server pidfile/log, and run records (`runs/`).
 | `forma-install` | clone at pin + cargo build + receipt (JSON result) |
 | `forma-probe` | one JSON status object for the panel |
 | `forma-server-ctl` | `start` / `stop` / `status` / `autostart` for forma-server |
-| `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope |
+| `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope; `--kernel` adds the second-lane derivation + agreement verdict |
+| `forma-kernel-install` | build the kernel lane's bridge (kernel-lane/) at the verified pin + smoke + receipt (JSON result) |
 | `forma-state` | the panel's settings store (`get` / `set`) |
 | `forma-chat` | the native chat call on this surface (`ask` / `thread` / proposal taps) |
 | `forma-update-check` | the PLUGIN update check: one typed JSON state (SOM-DOC-11016) |
@@ -111,5 +132,9 @@ the server pidfile/log, and run records (`runs/`).
 `python3 -m unittest discover -s tests -v` — the verbs and
 the update contract, using a fake toolchain (fake
 git/cargo/forma) in place of the real Rust build and a local
-bare remote for the plugin's own repo. QML device rendering
+bare remote for the plugin's own repo. The kernel lane's
+suite (`tests/test_forma_kernel.py`) fakes forma and the
+bridge the same way; the REAL two-engine exercise (real
+forma 0.4.0 + the real kernel bridge, run on the VM) is
+recorded in BUILD.md's v0.4.0 section. QML device rendering
 is UNVERIFIED; see BUILD.md for the full grading.

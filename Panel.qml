@@ -376,7 +376,7 @@ Item {
     return (n / (1024 * 1024)).toFixed(1) + " MB"
   }
 
-  function runForma(sub) {
+  function runForma(sub, kernelLane) {
     if (runProcess.running) return
     var script = scriptField.text
     if (script.trim() === "") {
@@ -384,8 +384,42 @@ Item {
       return
     }
     root.runSummary = ""
-    runProcess.command = [runPath, sub, "--script", script]
+    var cmd = [runPath, sub]
+    if (kernelLane) cmd.push("--kernel")
+    cmd.push("--script", script)
+    runProcess.command = cmd
     runProcess.running = true
+  }
+
+  // The kernel lane's comparison lines for the run output:
+  // both lanes' measured receipts + the agreement verdict,
+  // or the lane's status with its reason (refused / skipped /
+  // unavailable / failed / unmeasured) — never silence.
+  function kernelLines(k) {
+    if (!k) return []
+    if (k.status !== "compared")
+      return ["kernel lane " + String(k.status || "unknown")
+        + (k.reason ? ": " + String(k.reason) : "")]
+    var kl = k.kernel_lane || {}
+    var fm = k.forma || {}
+    var d = k.delta || {}
+    var lines = [
+      "— kernel lane (OpenGeometry " + String(kl.crate_version || "?")
+        + " @ " + String(kl.pin || "").substring(0, 7) + ") —",
+      "kernel: volume " + String(kl.volume)
+        + ", valid " + String(kl.valid)
+        + ", closed " + String(kl.closed)
+        + ", " + String(kl.faces || 0) + " faces (tessellation)",
+      "forma:  volume " + String(fm.volume)
+        + ", watertight " + String(fm.watertight)
+        + ", " + String(fm.faces || 0) + " faces",
+      "agreement: Δvolume " + String(d.volume)
+        + ", Δbbox " + String(d.bbox_max_abs)
+        + " — " + String(k.verdict || "")]
+    var probs = k.problems || []
+    for (var j = 0; j < probs.length; j++)
+      lines.push("  diverged: " + String(probs[j]))
+    return lines
   }
 
   Probe {
@@ -454,6 +488,9 @@ Item {
         }
         if (r.stdout && String(r.stdout).trim() !== "")
           lines.push("— output —\n" + String(r.stdout).trim())
+        var klines = root.kernelLines(r.kernel)
+        for (var n = 0; n < klines.length; n++)
+          lines.push(klines[n])
         root.runSummary = lines.join("\n")
       }
     }
@@ -967,6 +1004,12 @@ Item {
                   text: "Draw (.svg)"
                   enabled: probe.installed && !runProcess.running
                   onClicked: root.runForma("draw")
+                }
+
+                Button {
+                  text: "Eval + Kernel lane"
+                  enabled: probe.installed && !runProcess.running
+                  onClicked: root.runForma("eval", true)
                 }
 
                 Text {

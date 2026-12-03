@@ -478,3 +478,98 @@ act — `bin/forma-server-ctl` start/stop, bound to
 Ctrl+Shift+S. The Script and Chat seats stay in the
 standalone panel in v1. QML rendering UNVERIFIED until the
 box.
+
+## Kernel lane — v0.4.0 (2026-12-03, SOM-DOC-10902/10905)
+
+Forma gains a second derivation lane: the OpenGeometry kernel
+beside forma, mirroring the kernel-beside-Blender topology —
+one input derives through both engines, each lane emits its
+own measured receipt, and the run receipt carries both plus
+the agreement verdict.
+
+**The seam.** `kernel-lane/` holds our bridge crate
+(`forma-og-bridge`, MIT): one recipe JSON on stdin, one
+receipt JSON on stdout, a GLB at the recipe's path. It links
+the kernel as a **pinned Cargo git dependency**
+(`opengeometry` 3.0.1 at 61c05b1, MPL-2.0 — founder ruling
+2026-11-21, SOM-DOC-10902 §2/§5: WRAP, DON'T FORK; depended
+on unmodified, never vendored; the bridge modifies no kernel
+file, so it is a Larger Work under MPL-2.0 §3.3). The GLB
+writer is ours (the kernel's exchange surface is STEP/IFC-out
+only). `bin/forma-kernel-install` mirrors `bin/forma-install`:
+copies the crate into the state dir's `kernel-src/`, verifies
+the shipped Cargo.lock names the pin before building and the
+built tree's lock after, lays the binary into `bin/`, smoke-
+tests a unit box (volume must derive to 1.0), and writes
+`kernel-install.json`. The translator — the per-class binding
+layer SOM-DOC-10902 §7 named — lives in `bin/forma-run`:
+v1 speaks the box family only (`box` base with `at=`/`z0=`,
+`shell(t, open_top)` as the first op, `cut(box(...))`,
+`mat`/`color` noted and passed over). Everything else is
+**refused for the kernel lane with the reason**: `bevel`
+(the kernel's modifying set is boolean-only — no chamfer/
+fillet op exists to translate to), non-box bases and cutters
+(a kernel cylinder is analytic; forma's is a 32-segment
+polyhedron — representation divergence, not a translation),
+`add`/`intersect`, transforms, multi-statement scripts,
+non-literal arguments, shell on a compound shape.
+
+**The exercise (the comparison IS the admission test).**
+Run on this VM, 2026-12-03, through the shipped code path
+(`bin/forma-run eval --kernel`): forma 0.4.0 at pin ead121e,
+built and installed by `bin/forma-install` into a scratch
+state dir (the real binary — see the grade note below), and
+the real bridge built by `bin/forma-kernel-install` into a
+second scratch state dir (build 3m06s, receipt written,
+smoke passed).
+
+| shape | forma vol | kernel vol | Δvol | Δbbox | verdict |
+|---|---|---|---|---|---|
+| `box(2, 1, 0.5)` | 1.0 | 1.0 | 0 | 0 | PASS |
+| `box \| bevel(vertical, 0.1, segs=1)` | 0.99 | — | — | — | REFUSED — no kernel equivalent |
+| `box(z0=0) \| shell(0.05, open_top=true)` | 0.23050000000000015 | 0.23049999999999993 | −2.2e-16 | 0 | PASS |
+| `box \| cut(box(0.4, 1.2, 0.6))` | 0.8000000000000002 | 0.8000000000000002 | 0 | 0 | PASS |
+
+Forma's own numbers match the analytic values for all four
+shapes (chamfer 0.99; shell cavity 1.9·0.9·0.45 → 0.2305;
+slot 0.8), so the table grades two engines against geometry,
+not against each other's say-so. Forma's shell on a box is a
+bbox-scaled cavity subtraction (their ops.rs, read at the
+pin); for an axis-aligned box that is exactly outer − inset
+cuboid, which is the recipe the bridge executes — the
+−2.2e-16 delta is the FP residue of two exact computations,
+not an approximation band. PASS band as built: |Δvol| ≤
+1e-6 relative, |Δbbox| ≤ 1e-6 absolute, forma watertight,
+kernel valid + closed; anything outside is DIVERGED with the
+failed checks named. GLB bytes are reported, not graded
+(forma 2216 / 3948 / 3940 / 3512; kernel 1460 / — / 6268 /
+2184 — different writers; the kernel tessellates its cavity
+at 1e-3 deflection and carries more triangles).
+
+**Panel.** Script tab gains "Eval + Kernel lane"; the run
+output appends the comparison (both volumes, Δ, verdict, or
+the lane's status + reason). `bin/forma-probe` reports the
+lane's standing (`kernel:` block, receipt + binary, the
+State tab's verdicts gain the install line). The chat
+adapter's closed emissions are unchanged: the kernel block
+rides in the run receipt it already files, and the adapter's
+verdict lines still come from forma's own stdout.
+
+**Grades, honestly.**
+- Two-engine exercise: PROVEN on this VM for the battery
+  above, through the shipped verbs, real binaries both
+  lanes. This supersedes the earlier sections' "forma
+  exercise UNVERIFIED" for these shapes: the real forma
+  0.4.0 has now run here, via this plugin's own install
+  verb. (Forma's wider language — cylinders, lofts, threads
+  — remains REPORTED from the harvest, and the kernel lane
+  refuses it by design.)
+- Suite: 84/84 on final bytes (54 prior + 30 kernel-lane:
+  translator scope/refusals, the comparison envelope +
+  receipt, install + pin-tamper refusal, probe standing),
+  fake-toolchain grade as before; fresh-clone tally in the
+  ship record.
+- QML rendering: UNVERIFIED until the founder's box, as
+  every wave before this one. The panel change is one
+  button + one formatting helper over the envelope.
+- Blender lane: untouched by this build.

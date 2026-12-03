@@ -1,0 +1,113 @@
+#!/bin/bash
+# somacomarchy.forma kernel-lane installer: build the
+# forma-og-bridge (kernel-lane/ in this repo) into this
+# plugin's state dir. The bridge wraps the OpenGeometry kernel
+# (MPL-2.0) at its pinned commit as a Cargo git dependency —
+# WRAP, DON'T FORK (SOM-DOC-10902 §2/§5): the kernel is
+# depended on unmodified, never vendored, never patched; the
+# Cargo.lock shipped in kernel-lane/ names the pin and this
+# installer verifies the built tree's lock still names it
+# before trusting the build.
+#
+# Nothing is installed system-wide; no toolchain is installed
+# by this plugin (same posture as bin/forma-install).
+#
+# Usage: forma-kernel-install
+# Output: progress on stderr, ONE JSON result object on stdout:
+#   {"ok":true,"pin":"...","crateVersion":"3.0.1",...}
+#   {"ok":false,"error":"..."}
+# Exit code mirrors ok.
+#
+# Seams (tests only, like FORMA_REPO_URL / FORMA_PIN):
+#   FORMA_KERNEL_SRC  — build this crate dir instead of the
+#                       one shipped in the repo.
+
+set -u
+
+KERNEL_PIN="61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"
+KERNEL_REPO="https://github.com/OpenGeometry-io/OpenGeometry.git"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+crate_src="${FORMA_KERNEL_SRC:-$here/../kernel-lane}"
+
+state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
+src_dir="$state_dir/kernel-src"
+bin_dir="$state_dir/bin"
+receipt="$state_dir/kernel-install.json"
+
+fail() {
+  jq -n --arg e "$1" '{ok: false, error: $e}'
+  exit 1
+}
+
+command -v jq >/dev/null 2>&1 || { printf '{"ok":false,"error":"jq not found on PATH"}\n'; exit 1; }
+command -v cargo >/dev/null 2>&1 || fail "cargo not found on PATH — the kernel lane is a Rust crate wrapping the OpenGeometry kernel; install the Rust toolchain (rustup) and retry. This plugin does not install toolchains."
+[[ -f $crate_src/Cargo.toml && -f $crate_src/Cargo.lock ]] \
+  || fail "kernel-lane crate not found at $crate_src (Cargo.toml / Cargo.lock missing) — the plugin tree is incomplete"
+
+# The pin is verified BEFORE the build, from the shipped lock:
+# the opengeometry entry must name the pinned rev.
+lock_rev="$(grep -A2 'name = "opengeometry"' "$crate_src/Cargo.lock" \
+  | grep -o 'rev=[0-9a-f]*' | head -n 1 | cut -d= -f2)"
+[[ $lock_rev == "$KERNEL_PIN" ]] \
+  || fail "kernel-lane/Cargo.lock pins opengeometry at '${lock_rev:-unknown}', not $KERNEL_PIN — refusing to build an unpinned kernel"
+
+mkdir -p "$state_dir" "$bin_dir"
+
+echo "forma-kernel-install: copying the bridge crate into $src_dir" >&2
+rm -rf "$src_dir"
+mkdir -p "$src_dir"
+cp -r "$crate_src/." "$src_dir/" \
+  || fail "could not copy the bridge crate into $src_dir"
+
+echo "forma-kernel-install: building forma-og-bridge (cargo build --release; the kernel's first build takes minutes)" >&2
+if ! (cd "$src_dir" && cargo build --release) >&2; then
+  fail "cargo build failed — see the build output above; the previous kernel-lane install (if any) is untouched"
+fi
+
+bridge="$src_dir/target/release/forma-og-bridge"
+[[ -x $bridge ]] \
+  || fail "build finished but target/release/forma-og-bridge is missing — the crate layout changed; the lane needs a review"
+
+# The built tree's lock must still name the pin (a build that
+# re-resolved the dependency is not the pinned kernel).
+built_rev="$(grep -A2 'name = "opengeometry"' "$src_dir/Cargo.lock" \
+  | grep -o 'rev=[0-9a-f]*' | head -n 1 | cut -d= -f2)"
+[[ $built_rev == "$KERNEL_PIN" ]] \
+  || fail "the built tree's Cargo.lock names opengeometry rev '${built_rev:-unknown}', not the pin $KERNEL_PIN — refusing the build"
+
+cp "$bridge" "$bin_dir/forma-og-bridge"
+chmod +x "$bin_dir/forma-og-bridge"
+
+# Smoke: a unit box must derive to volume 1.0 through the real
+# kernel before this install calls itself done.
+smoke="$(printf '{"glb":null,"base":{"size":[1,1,1],"center":[0,0,0]},"ops":[]}' \
+  | "$bin_dir/forma-og-bridge" 2>/dev/null || echo '')"
+smoke_ok="$(printf '%s' "$smoke" | jq -r 'if .ok == true and (.volume - 1.0 | fabs) < 1e-9 then "yes" else "no" end' 2>/dev/null || echo 'no')"
+[[ $smoke_ok == "yes" ]] \
+  || fail "the installed bridge does not derive a unit box to volume 1.0 (smoke answer: ${smoke:-none}) — refusing to call this installed"
+
+crate_version="$(printf '%s' "$smoke" | jq -r '.kernel.version // "3.0.1"')"
+bridge_version="$(grep -m1 '^version' "$src_dir/Cargo.toml" | cut -d'"' -f2)"
+built_at="$(date -Iseconds)"
+jq -n \
+  --arg pin "$KERNEL_PIN" \
+  --arg repo "$KERNEL_REPO" \
+  --arg crateVersion "$crate_version" \
+  --arg bridgeVersion "$bridge_version" \
+  --arg builtAt "$built_at" \
+  --arg binDir "$bin_dir" \
+  --arg license "kernel: MPL-2.0 (OpenGeometry contributors), unmodified, pinned git dependency; bridge: MIT" \
+  '{pin: $pin, repo: $repo, crate: "opengeometry",
+    crateVersion: $crateVersion, bridgeVersion: $bridgeVersion,
+    builtAt: $builtAt, binDir: $binDir, license: $license,
+    binaries: ["forma-og-bridge"]}' \
+  > "$receipt"
+
+jq -n \
+  --arg pin "$KERNEL_PIN" \
+  --arg crateVersion "$crate_version" \
+  --arg bridgeVersion "$bridge_version" \
+  --arg binDir "$bin_dir" \
+  '{ok: true, pin: $pin, crateVersion: $crateVersion,
+    bridgeVersion: $bridgeVersion, binDir: $binDir}'

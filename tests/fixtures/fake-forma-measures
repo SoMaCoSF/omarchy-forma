@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# Fake `forma` CLI for the kernel-lane tests. Mirrors the real
+# CLI's eval --json surface (an Observation: parts {name:
+# invariants}) with the invariants the REAL forma 0.4.0 at pin
+# ead121e measured for the battery scripts on 2026-12-03 (the
+# exercise recorded in BUILD.md v0.4.0): values are canned,
+# the shape is the real one.
+#   forma version -> "forma 0.4.0"
+#   forma eval [--strict] [--json] --out PATH SCRIPT
+import json
+import os
+import re
+import sys
+
+BOX = {"verts": 8, "faces": 6, "genus": 0, "watertight": True,
+       "non_manifold_edges": 0, "volume": 1.0,
+       "bbox_min": [-1.0, -0.5, -0.25], "bbox_max": [1.0, 0.5, 0.25]}
+SHELL = {"verts": 16, "faces": 28, "genus": 0, "watertight": True,
+         "non_manifold_edges": 0, "volume": 0.2305,
+         "bbox_min": [-1.0, -0.5, 0.0], "bbox_max": [1.0, 0.5, 0.5]}
+CUT = {"verts": 16, "faces": 24, "genus": 0, "watertight": True,
+       "non_manifold_edges": 0, "volume": 0.8,
+       "bbox_min": [-1.0, -0.5, -0.25], "bbox_max": [1.0, 0.5, 0.25]}
+
+
+def main(argv):
+    if not argv:
+        return 2
+    cmd = argv[0]
+    if cmd in ("version", "--version", "-V"):
+        print("forma 0.4.0")
+        return 0
+    if cmd == "eval":
+        out = None
+        script_path = None
+        i = 1
+        while i < len(argv):
+            if argv[i] == "--out" and i + 1 < len(argv):
+                out = argv[i + 1]
+                i += 2
+            elif not argv[i].startswith("-"):
+                script_path = argv[i]
+                i += 1
+            else:
+                i += 1
+        script = ""
+        if script_path:
+            with open(script_path, encoding="utf-8") as fh:
+                script = fh.read()
+        if out:
+            with open(out, "wb") as fh:
+                fh.write(b"FAKE-GLB\n")
+        m = re.search(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", script, re.M)
+        part = m.group(1) if m else "part"
+        if "shell" in script:
+            inv = SHELL
+        elif "cut" in script:
+            inv = CUT
+        else:
+            inv = BOX
+        print(json.dumps({"ok": True, "elapsed_ms": 1.0,
+                          "parts": {part: inv}, "diff": "",
+                          "warnings": [], "text": ""}))
+        return 0
+    print(f"ERR: unknown subcommand '{cmd}'", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

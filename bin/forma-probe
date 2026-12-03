@@ -6,6 +6,10 @@
 # real surfaces:
 #   - install: the install receipt bin/forma-install wrote
 #     (install.json) plus a live `forma version` answer.
+#   - kernel: the kernel lane's receipt
+#     (kernel-install.json, bin/forma-kernel-install) plus the
+#     bridge binary's presence — a one-shot derivation lane,
+#     so standing is receipt + binary, never a live poll.
 #   - server: bin/forma-server-ctl status (pidfile + GET
 #     /health on loopback).
 #   - gpu: nvidia-smi and nvcc presence, and the Tessera lane's
@@ -29,8 +33,11 @@
 
 PIN="ead121e73d28bb0b7fd02a2b6e63fa5e7c076fb8"
 
+KERNEL_PIN="61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"
+
 state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
 receipt="$state_dir/install.json"
+kernel_receipt="$state_dir/kernel-install.json"
 bin_dir="$state_dir/bin"
 here="$(dirname "$0")"
 
@@ -61,6 +68,26 @@ fi
 pin_current=false
 if [[ $installed == true && $pin_installed != "null" ]]; then
   [[ $(printf '%s' "$pin_installed" | jq -r '.') == "$PIN" ]] && pin_current=true
+fi
+
+# --- kernel lane ----------------------------------------------
+# The second derivation lane's standing, read the same way:
+# the receipt bin/forma-kernel-install wrote, plus the bridge
+# binary's presence. No live call — the bridge is a one-shot
+# derivation, exercised per run, not a service to poll.
+kernel_installed=false
+kernel_pin_installed=null
+kernel_crate_version=null
+kernel_built_at=null
+if [[ -f $kernel_receipt ]] && jq -e '.' "$kernel_receipt" >/dev/null 2>&1 && [[ -x $bin_dir/forma-og-bridge ]]; then
+  kernel_installed=true
+  kernel_pin_installed="$(jq -c '.pin // null' "$kernel_receipt")"
+  kernel_crate_version="$(jq -c '.crateVersion // null' "$kernel_receipt")"
+  kernel_built_at="$(jq -c '.builtAt // null' "$kernel_receipt")"
+fi
+kernel_pin_current=false
+if [[ $kernel_installed == true && $kernel_pin_installed != "null" ]]; then
+  [[ $(printf '%s' "$kernel_pin_installed" | jq -r '.') == "$KERNEL_PIN" ]] && kernel_pin_current=true
 fi
 
 # --- server --------------------------------------------------
@@ -108,6 +135,8 @@ size_of() {
 }
 fp_total="$(size_of "$state_dir")"
 fp_receipt="$(size_of "$receipt")"
+fp_kernel_receipt="$(size_of "$kernel_receipt")"
+fp_kernel_src="$(size_of "$state_dir/kernel-src")"
 fp_runs="$(size_of "$state_dir/runs")"
 fp_thread="$(size_of "$state_dir/chat-thread.jsonl")"
 fp_backups="$(size_of "$state_dir/backups")"
@@ -138,6 +167,11 @@ if [[ $installed == true ]]; then
   pin_plain="$(printf '%s' "$pin_installed" | jq -r '. // "ead121e"')"
   add_verdict "engine install: forma $live_version at pin ${pin_plain:0:7} (receipt $receipt)"
 fi
+if [[ $kernel_installed == true ]]; then
+  kpin_plain="$(printf '%s' "$kernel_pin_installed" | jq -r '. // "61c05b1"')"
+  kver_plain="$(printf '%s' "$kernel_crate_version" | jq -r '. // "3.0.1"')"
+  add_verdict "kernel lane install: OpenGeometry $kver_plain at pin ${kpin_plain:0:7} (receipt $kernel_receipt)"
+fi
 if [[ -d $state_dir/runs ]]; then
   while IFS= read -r rf; do
     line="$(jq -r '"run \(.subcommand // "?"): \(if .ok then "ok (\(.ms // 0) ms)" else "FAILED — \(.error // "forma run failed")" end)"' "$rf" 2>/dev/null || echo '')"
@@ -167,6 +201,14 @@ jq -n \
   --arg stateDir "$state_dir" \
   --argjson fpTotal "${fp_total:-null}" \
   --argjson fpReceipt "${fp_receipt:-null}" \
+  --argjson fpKernelReceipt "${fp_kernel_receipt:-null}" \
+  --argjson fpKernelSrc "${fp_kernel_src:-null}" \
+  --argjson kernelInstalled "$kernel_installed" \
+  --argjson kernelPinInstalled "$kernel_pin_installed" \
+  --arg kernelPinTarget "$KERNEL_PIN" \
+  --argjson kernelPinCurrent "$kernel_pin_current" \
+  --argjson kernelCrateVersion "$kernel_crate_version" \
+  --argjson kernelBuiltAt "$kernel_built_at" \
   --argjson fpRuns "${fp_runs:-null}" \
   --argjson fpThread "${fp_thread:-null}" \
   --argjson fpBackups "${fp_backups:-null}" \
@@ -177,6 +219,11 @@ jq -n \
   '{install: {installed: $installed, pin: $pinInstalled,
               pinTarget: $pinTarget, pinCurrent: $pinCurrent,
               version: $version, builtAt: $builtAt, binDir: $binDir},
+    kernel: {installed: $kernelInstalled, pin: $kernelPinInstalled,
+             pinTarget: $kernelPinTarget,
+             pinCurrent: $kernelPinCurrent,
+             crateVersion: $kernelCrateVersion,
+             builtAt: $kernelBuiltAt},
     server: $server,
     gpu: {nvidiaSmi: $nvidiaSmi, name: $gpuName, driver: $gpuDriver,
           cudaToolkit: $cudaToolkit,
@@ -188,6 +235,8 @@ jq -n \
     footprint: {stateDir: $stateDir, totalBytes: $fpTotal,
                 entries: {installReceipt: $fpReceipt, runs: $fpRuns,
                           chatThread: $fpThread, backups: $fpBackups,
-                          uiState: $fpUiState}},
+                          uiState: $fpUiState,
+                          kernelReceipt: $fpKernelReceipt,
+                          kernelSrc: $fpKernelSrc}},
     records: {chatThread: $threadCount, runReceipts: $receiptCount},
     verdicts: $verdicts}'

@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# Fake forma-og-bridge for the kernel-lane tests: reads a
+# recipe on stdin and answers in the real bridge's receipt
+# shape, computing volume / bbox from the recipe with plain
+# AABB arithmetic (exact for the box-family recipes the tests
+# use: interior or through cutters, plain-box shells).
+#   FORMA_FAKE_BRIDGE_DIVERGE=1 -> volume scaled x1.05
+#   FORMA_FAKE_BRIDGE_FAIL=1    -> {"ok": false, ...}
+import json
+import os
+import sys
+
+
+def aabb(spec):
+    size, center = spec["size"], spec["center"]
+    return ([center[i] - size[i] / 2 for i in range(3)],
+            [center[i] + size[i] / 2 for i in range(3)])
+
+
+def overlap_vol(a_min, a_max, b_min, b_max):
+    v = 1.0
+    for i in range(3):
+        d = min(a_max[i], b_max[i]) - max(a_min[i], b_min[i])
+        if d <= 0:
+            return 0.0
+        v *= d
+    return v
+
+
+def main():
+    if os.environ.get("FORMA_FAKE_BRIDGE_FAIL") == "1":
+        print(json.dumps({"ok": False, "error": "fake bridge failure"}))
+        return 0
+    recipe = json.load(sys.stdin)
+    cur_min, cur_max = aabb(recipe["base"])
+    vol = ((cur_max[0] - cur_min[0]) * (cur_max[1] - cur_min[1])
+           * (cur_max[2] - cur_min[2]))
+    for op in recipe.get("ops", []):
+        if op["op"] == "cut":
+            c_min, c_max = aabb(op)
+            vol -= overlap_vol(cur_min, cur_max, c_min, c_max)
+        elif op["op"] == "shell":
+            t = op["t"]
+            inner_min = [cur_min[0] + t, cur_min[1] + t, cur_min[2] + t]
+            inner_max = [cur_max[0] - t, cur_max[1] - t,
+                         cur_max[2] if op["open_top"]
+                         else cur_max[2] - t]
+            vol -= overlap_vol(cur_min, cur_max, inner_min, inner_max)
+    if os.environ.get("FORMA_FAKE_BRIDGE_DIVERGE") == "1":
+        vol *= 1.05
+    glb_bytes = None
+    if recipe.get("glb"):
+        with open(recipe["glb"], "wb") as fh:
+            fh.write(b"FAKE-KERNEL-GLB\n")
+        glb_bytes = len(b"FAKE-KERNEL-GLB\n")
+    print(json.dumps({
+        "ok": True, "volume": vol, "area": 0.0,
+        "bbox": {"min": cur_min, "max": cur_max},
+        "valid": True, "closed": True, "body_type": "Solid",
+        "verts": 24, "faces": 12, "glb_bytes": glb_bytes,
+        "kernel": {"crate": "opengeometry", "version": "3.0.1",
+                   "pin": "61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"},
+    }))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# Tests for the kernel lane (v0.4.0): the Forma-Pipe -> kernel
+# recipe translator in bin/forma-run, the two-lane comparison
+# envelope, bin/forma-kernel-install, and the probe's kernel
+# standing. VM-side and headless, same posture as
+# test_forma.py: fakes stand in for the real binaries (a
+# shape-true fake forma whose invariants are the real
+# engine's measured battery numbers, and a fake bridge that
+# computes the recipe with plain AABB arithmetic). The REAL
+# exercise — real forma 0.4.0 + the real OpenGeometry bridge,
+# run on this VM — is recorded in BUILD.md (v0.4.0 section);
+# this suite proves the plugin's own decisions.
+#
+# Run: python3 -m unittest discover -s tests -v
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLUGIN = os.path.dirname(HERE)
+BIN = os.path.join(PLUGIN, "bin")
+FIXTURES = os.path.join(HERE, "fixtures")
+KERNEL_PIN = "61c05b12790a534dbb3c7a8a94fd4f9d98ffac07"
+
+_loader = importlib.machinery.SourceFileLoader(
+    "forma_run_kernel", os.path.join(BIN, "forma-run"))
+_spec = importlib.util.spec_from_loader("forma_run_kernel", _loader)
+runmod = importlib.util.module_from_spec(_spec)
+_loader.exec_module(runmod)
+
+BOX = "part = box(2, 1, 0.5)\n"
+SHELL = "part = box(2, 1, 0.5, z0=0) | shell(0.05, open_top=true)\n"
+CUT = "part = box(2, 1, 0.5) | cut(box(0.4, 1.2, 0.6))\n"
+BEVEL = "part = box(2, 1, 0.5) | bevel(vertical, 0.1, segs=1)\n"
+
+
+def refusal(script):
+    try:
+        runmod.translate_script(script)
+    except runmod._Refuse as r:
+        return str(r)
+    raise AssertionError("expected a refusal")
+
+
+class TranslatorTests(unittest.TestCase):
+    def test_plain_box(self):
+        t = runmod.translate_script(BOX)
+        self.assertEqual(t["part"], "part")
+        self.assertEqual(t["recipe"]["base"],
+                         {"size": [2.0, 1.0, 0.5],
+                          "center": [0.0, 0.0, 0.0]})
+        self.assertEqual(t["recipe"]["ops"], [])
+
+    def test_box_z0_sets_bottom(self):
+        t = runmod.translate_script("box(2, 1, 0.5, z0=0)\n")
+        self.assertEqual(t["recipe"]["base"]["center"],
+                         [0.0, 0.0, 0.25])
+        self.assertIsNone(t["part"])
+
+    def test_box_at(self):
+        t = runmod.translate_script("box(1, 1, 1, at=(2, 3, 4))")
+        self.assertEqual(t["recipe"]["base"]["center"],
+                         [2.0, 3.0, 4.0])
+
+    def test_cut(self):
+        t = runmod.translate_script(CUT)
+        self.assertEqual(t["recipe"]["ops"],
+                         [{"op": "cut", "size": [0.4, 1.2, 0.6],
+                           "center": [0.0, 0.0, 0.0]}])
+
+    def test_cut_at_override(self):
+        t = runmod.translate_script(
+            "box(2, 1, 0.5) | cut(box(0.4, 0.4, 0.6), at=(0.5, 0, 0))")
+        self.assertEqual(t["recipe"]["ops"][0]["center"],
+                         [0.5, 0.0, 0.0])
+
+    def test_shell_open_top_default(self):
+        t = runmod.translate_script("box(2, 1, 0.5) | shell(0.05)")
+        op = t["recipe"]["ops"][0]
+        self.assertEqual(op["op"], "shell")
+        self.assertEqual(op["t"], 0.05)
+        self.assertTrue(op["open_top"])
+        self.assertEqual(op["size"], [2.0, 1.0, 0.5])
+
+    def test_shell_closed(self):
+        t = runmod.translate_script(SHELL.replace("true", "false"))
+        self.assertFalse(t["recipe"]["ops"][0]["open_top"])
+
+    def test_multiline_chain(self):
+        t = runmod.translate_script(
+            "part = box(2, 1, 0.5, z0=0)\n  | shell(0.05)\n")
+        self.assertEqual(t["recipe"]["ops"][0]["op"], "shell")
+        self.assertEqual(t["recipe"]["base"]["center"],
+                         [0.0, 0.0, 0.25])
+
+    def test_mat_is_a_note_not_an_op(self):
+        t = runmod.translate_script(
+            'part = box(1, 1, 1) | mat("steel", color=(0.5, 0.5, 0.5))')
+        self.assertEqual(t["recipe"]["ops"], [])
+        self.assertEqual(len(t["notes"]), 1)
+
+    def test_bevel_refused(self):
+        self.assertIn("no kernel equivalent", refusal(BEVEL))
+
+    def test_cyl_base_refused(self):
+        self.assertIn("box family", refusal("part = cyl(0.5, 1)"))
+
+    def test_cyl_cutter_refused(self):
+        self.assertIn("box cutters only",
+                      refusal("box(2, 1, 0.5) | cut(cyl(0.5, 1))"))
+
+    def test_shell_after_cut_refused(self):
+        self.assertIn("plain base box",
+                      refusal("box(2, 1, 0.5) | cut(box(0.4, 1.2, 0.6))"
+                              " | shell(0.05)"))
+
+    def test_add_refused(self):
+        self.assertIn("subtraction only",
+                      refusal("box(1, 1, 1) | add(box(1, 1, 1))"))
+
+    def test_multi_statement_refused(self):
+        self.assertIn("one statement",
+                      refusal("a = box(1, 1, 1)\nb = box(2, 2, 2)\n"))
+
+    def test_non_literal_refused(self):
+        self.assertIn("not a numeric literal",
+                      refusal("box(1 + 1, 1, 1)"))
+
+    def test_panel_default_sample_refused(self):
+        # The panel's shipped flange sample cuts with cylinders:
+        # the lane must refuse it, by name, not approximate it.
+        sample = ("flange = box(4, 2, 0.4)\n"
+                  "  | cut(cyl(0.5, 1))\n")
+        self.assertIn("box cutters only", refusal(sample))
+
+
+class LaneCase(unittest.TestCase):
+    """forma-run with the fake forma + fake bridge in place."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "forma-state")
+        bin_dir = os.path.join(self.state_dir, "bin")
+        os.makedirs(bin_dir)
+        for name, fixture in (("forma", "fake-forma-measures"),
+                              ("forma-og-bridge", "fake-og-bridge")):
+            dst = os.path.join(bin_dir, name)
+            shutil.copy(os.path.join(FIXTURES, fixture), dst)
+            os.chmod(dst, 0o755)
+        self._env = os.environ.get("FORMA_STATE_DIR")
+        os.environ["FORMA_STATE_DIR"] = self.state_dir
+        for var in ("FORMA_FAKE_BRIDGE_DIVERGE", "FORMA_FAKE_BRIDGE_FAIL"):
+            os.environ.pop(var, None)
+
+    def tearDown(self):
+        if self._env is None:
+            os.environ.pop("FORMA_STATE_DIR", None)
+        else:
+            os.environ["FORMA_STATE_DIR"] = self._env
+        for var in ("FORMA_FAKE_BRIDGE_DIVERGE", "FORMA_FAKE_BRIDGE_FAIL"):
+            os.environ.pop(var, None)
+        self.tmp.cleanup()
+
+
+class LaneTests(LaneCase):
+    def test_compared_pass_and_receipt_carries_both_lanes(self):
+        env = runmod.run("eval", BOX, kernel=True)
+        self.assertTrue(env["ok"])
+        k = env["kernel"]
+        self.assertEqual(k["status"], "compared")
+        self.assertEqual(k["verdict"], "PASS")
+        self.assertAlmostEqual(k["delta"]["volume"], 0.0, places=9)
+        self.assertEqual(k["kernel_lane"]["pin"], KERNEL_PIN)
+        kinds = [o["kind"] for o in env["outputs"]]
+        self.assertIn("kernel-glb", kinds)
+        receipt = json.load(open(env["receipt"]))
+        self.assertEqual(receipt["kernel"]["verdict"], "PASS")
+        self.assertIn("kernel_lane", receipt["kernel"])
+        self.assertIn("forma", receipt["kernel"])
+
+    def test_shell_compared_pass(self):
+        env = runmod.run("eval", SHELL, kernel=True)
+        self.assertEqual(env["kernel"]["verdict"], "PASS")
+        self.assertAlmostEqual(env["kernel"]["forma"]["volume"],
+                               0.2305, places=9)
+
+    def test_cut_compared_pass(self):
+        env = runmod.run("eval", CUT, kernel=True)
+        self.assertEqual(env["kernel"]["verdict"], "PASS")
+
+    def test_bevel_refused_but_forma_run_ok(self):
+        env = runmod.run("eval", BEVEL, kernel=True)
+        self.assertTrue(env["ok"])
+        self.assertEqual(env["kernel"]["status"], "refused")
+        self.assertIn("bevel", env["kernel"]["reason"])
+
+    def test_bridge_missing_is_unavailable(self):
+        os.remove(os.path.join(self.state_dir, "bin",
+                               "forma-og-bridge"))
+        env = runmod.run("eval", BOX, kernel=True)
+        self.assertEqual(env["kernel"]["status"], "unavailable")
+        self.assertIn("forma-kernel-install",
+                      env["kernel"]["reason"])
+
+    def test_divergence_is_named(self):
+        os.environ["FORMA_FAKE_BRIDGE_DIVERGE"] = "1"
+        env = runmod.run("eval", BOX, kernel=True)
+        k = env["kernel"]
+        self.assertEqual(k["status"], "compared")
+        self.assertEqual(k["verdict"], "DIVERGED")
+        self.assertTrue(k["problems"])
+
+    def test_bridge_failure_is_failed_not_silent(self):
+        os.environ["FORMA_FAKE_BRIDGE_FAIL"] = "1"
+        env = runmod.run("eval", BOX, kernel=True)
+        self.assertEqual(env["kernel"]["status"], "failed")
+        self.assertIn("fake bridge failure", env["kernel"]["reason"])
+
+    def test_kernel_on_render_is_refused_in_the_block(self):
+        env = runmod.run("render", BOX, kernel=True)
+        self.assertEqual(env["kernel"]["status"], "refused")
+        self.assertIn("eval", env["kernel"]["reason"])
+
+    def test_no_kernel_flag_no_block(self):
+        env = runmod.run("eval", BOX)
+        self.assertNotIn("kernel", env)
+
+
+class KernelInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.tmp.name
+        self.state_dir = os.path.join(root, "forma-state")
+        self.toolbin = os.path.join(root, "toolbin")
+        os.makedirs(self.toolbin)
+        cargo = os.path.join(self.toolbin, "cargo")
+        shutil.copy(os.path.join(FIXTURES, "fake-cargo-kernel"), cargo)
+        os.chmod(cargo, 0o755)
+        self.env = dict(os.environ)
+        self.env["FORMA_STATE_DIR"] = self.state_dir
+        self.env["PATH"] = self.toolbin + os.pathsep + os.environ["PATH"]
+        self.env["FAKE_BRIDGE_SRC"] = os.path.join(
+            FIXTURES, "fake-og-bridge")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _install(self, extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(
+            [os.path.join(BIN, "forma-kernel-install")],
+            capture_output=True, text=True, env=env, timeout=60)
+        return proc, json.loads(proc.stdout)
+
+    def test_install_ok_receipt_and_probe(self):
+        proc, result = self._install()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["pin"], KERNEL_PIN)
+        receipt = json.load(open(os.path.join(
+            self.state_dir, "kernel-install.json")))
+        self.assertEqual(receipt["pin"], KERNEL_PIN)
+        self.assertIn("MPL-2.0", receipt["license"])
+        self.assertTrue(os.access(os.path.join(
+            self.state_dir, "bin", "forma-og-bridge"), os.X_OK))
+        probe = subprocess.run(
+            [os.path.join(BIN, "forma-probe")],
+            capture_output=True, text=True, env=self.env, timeout=30)
+        standing = json.loads(probe.stdout)
+        self.assertTrue(standing["kernel"]["installed"])
+        self.assertTrue(standing["kernel"]["pinCurrent"])
+        self.assertEqual(standing["kernel"]["crateVersion"], "3.0.1")
+
+    def test_unpinned_lock_refused(self):
+        crate = os.path.join(self.tmp.name, "crate")
+        shutil.copytree(os.path.join(PLUGIN, "kernel-lane"), crate)
+        lock = os.path.join(crate, "Cargo.lock")
+        text = open(lock).read().replace(
+            KERNEL_PIN, "0000000000000000000000000000000000000000")
+        open(lock, "w").write(text)
+        proc, result = self._install({"FORMA_KERNEL_SRC": crate})
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(result["ok"])
+        self.assertIn("refusing to build an unpinned kernel",
+                      result["error"])
+
+    def test_probe_fresh_state_kernel_absent(self):
+        probe = subprocess.run(
+            [os.path.join(BIN, "forma-probe")],
+            capture_output=True, text=True, env=self.env, timeout=30)
+        standing = json.loads(probe.stdout)
+        self.assertFalse(standing["kernel"]["installed"])
+        self.assertEqual(standing["kernel"]["pinTarget"], KERNEL_PIN)
+
+    def test_kernel_install_verb_executable(self):
+        self.assertTrue(os.access(os.path.join(
+            BIN, "forma-kernel-install"), os.X_OK))
+
+
+if __name__ == "__main__":
+    unittest.main()
