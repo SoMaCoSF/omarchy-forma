@@ -116,4 +116,40 @@ Item {
     && settings.chatHistoryDepth !== undefined
     && settings.chatHistoryDepth !== null
     ? Number(settings.chatHistoryDepth) : 8
+
+  // State tab material (SOM-DOC-11039): this panel's identity,
+  // its persisted tab + plugin-update state, its state dir's
+  // footprint, the records this surface has written, and its
+  // last verdicts — all from the probe's own blocks.
+  readonly property string cfgActiveTab: settings
+    && settings.activeTab ? String(settings.activeTab) : "server"
+  readonly property string cfgUpdateState: settings
+    && settings.updateState ? String(settings.updateState) : "unchecked"
+  readonly property string cfgUpdateReason: settings
+    && settings.updateReason ? String(settings.updateReason) : ""
+  readonly property string cfgLastVerdict: settings
+    && settings.lastVerdict ? String(settings.lastVerdict) : ""
+
+  readonly property var plugin: status && status.plugin ? status.plugin : null
+  readonly property string pluginId: plugin && plugin.id
+    ? String(plugin.id) : "somacomarchy.forma"
+  readonly property string pluginVersion: plugin && plugin.version
+    ? String(plugin.version) : ""
+
+  readonly property var footprint: status && status.footprint
+    ? status.footprint : null
+  readonly property string stateDir: footprint && footprint.stateDir
+    ? String(footprint.stateDir) : ""
+  readonly property var fpEntries: footprint && footprint.entries
+    ? footprint.entries : null
+
+  readonly property var records: status && status.records
+    ? status.records : null
+  readonly property int threadRecords: records && records.chatThread
+    ? Number(records.chatThread) : 0
+  readonly property int runReceipts: records && records.runReceipts
+    ? Number(records.runReceipts) : 0
+
+  readonly property var verdicts: status && status.verdicts
+    ? status.verdicts : []
 }

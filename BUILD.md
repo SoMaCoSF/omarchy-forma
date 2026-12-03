@@ -298,3 +298,157 @@ port file and dead port); thread per-line tolerance.
   bbox), and its tolerance (known-key walk + verbatim
   fallback) is the designed answer to that gap.
 - Nothing pushed, nothing installed on the founder's box.
+
+---
+
+# Tabs, plugin update, State, Docs — SOM-DOC-11039 (v0.3.0)
+
+Conformance wave 3 of the founder's rollout (2026-12-02):
+the forma panel takes the Panel Standard's (SOM-DOC-11033)
+remaining seats — tabs (B1), the in-panel Update button
+(C1–C4, contract SOM-DOC-11016), the State tab (ST1–ST5),
+and the Docs seat (DC1–DC4). Reorganization plus the two new
+seats; every existing behavior is preserved (the 11015/11018
+suites stay green untouched).
+
+## Tabs
+
+The single scroll of groups becomes five tab seats; the
+panel reopens on the tab it was left on (`activeTab` in
+bin/forma-state, restored by the probe like every other
+setting):
+
+- **Server** — the engine's tab: not-installed / off-pin
+  boxes, Status, GPU/CUDA status, forma-server lifecycle,
+  and the server settings group. A caption in the
+  forma-server group states the engine-vs-panel distinction
+  from this side.
+- **Script** — the editor + Eval/Render/Draw + run summary,
+  unchanged.
+- **Chat** — the 11018 chat group, unchanged, plus the two
+  chat settings rows (max tokens, history depth) moved out
+  of the old Settings group to sit with the surface they
+  govern.
+- **State** — new (below).
+- **Docs** — new (below).
+
+## The plugin Update button — and what it is not
+
+`bin/forma-update-check` and `bin/forma-update` implement
+the SOM-DOC-11016 contract for THIS PANEL against its own
+repo, SoMaCoSF/omarchy-forma:
+
+- Check prints one typed JSON object (contract 1, one
+  `plugin` component), exits 0 on every handled path, and
+  degrades every failure into `unknown` with its reason.
+  States come from dotted-numeric compare (string `!=` is
+  forbidden — it flags ahead builds as updates). Sources are
+  graded in the output: the repo's raw manifest fetch is
+  `primary`; a clone/pull into the state dir's `clones/`,
+  read from bytes, is the `fallback`. The result is also
+  persisted through forma-state (`updateState` /
+  `updateReason`) for ST1.
+- Apply runs the contract's steps — check (installed and
+  clone manifests read; clone id verified; unorderable
+  versions refused; an installed build AHEAD of the repo
+  refused at check, never overwritten, never offered as a
+  downgrade) → fetch (clone/pull the plugin's own repo) →
+  snapshot (the installed tree copied to the state dir's
+  `backups/somacomarchy.forma/<stamp>/`, outside the plugins
+  dir per C3) → install (clone root copied over, `.git`
+  excluded) → restart (`omarchy-shell shell rescanPlugins`,
+  then `omarchy plugin enable somacomarchy.forma`) — and its
+  last stdout line is exactly one `verdict:` line. A pidfile
+  refuses concurrent applies. The verdict is persisted
+  (`lastVerdict`) for ST5.
+- **Separation from the engine, labeled both ways.** The
+  engine's pinned build is installed/refreshed by
+  `bin/forma-install` (Server tab) and this wave does not
+  touch that path: the update verbs never read the install
+  receipt and never re-run the installer. In the panel, the
+  State tab's group is titled "Plugin update — this panel,
+  not the engine" with the gloss on its face, and the Server
+  tab carries the mirror caption. Env seams keep the two
+  apart in tests too: the plugin verbs read
+  `FORMA_PLUGIN_REPO_URL` / `FORMA_PLUGIN_MANIFEST_URL`,
+  never forma-install's `FORMA_REPO_URL`.
+
+One consequence of the repo shape (SOM-DOC-11024: the repo
+excludes `dist/`): a plugin update replaces the installed
+tree with the repo's, so the local `dist/` package copy does
+not survive an update on a box. `dist/` is a build artifact
+of this VM, not a runtime input — stated, not hidden.
+
+## State tab (ST1–ST5)
+
+Rendered from the panel's own verbs; nothing is re-measured
+in QML. bin/forma-probe gains four blocks:
+
+- `plugin` {id, version} — the installed manifest read from
+  the tree (ST1's byte fact), beside the check verb's typed
+  update state and its named source.
+- `footprint` — the state dir path, total bytes, and the
+  named entries (install receipt, runs/, chat thread,
+  backups/, ui-state); a missing piece reports null (ST3).
+- `records` — chat-thread record count + run-receipt count,
+  forma's store being its own thread log and receipts (ST4).
+- `verdicts` — newest first: the persisted plugin-update
+  verdict, the engine install receipt as a sentence, the
+  latest three run receipts reduced to one line each; an
+  empty list renders as "no verdicts yet" (ST5).
+
+Health (ST2) renders the probe's existing fields (install,
+server, probe error) as-is.
+
+## Docs seat (DC1–DC4)
+
+The Docs tab lists the shipped docs and renders the
+selected one in-panel, read from the installed tree at
+selection time (`cat` through a Process — no panel-side
+copy, DC4): README.md, BUILD.md, and the new
+`docs/HARVEST-VERDICT.md` — the named excerpt of the
+SOM-DOC-11014 harvest this panel relies on (Q1 connect as
+complement lane, OpenGeometry kernel of record; Q2 yes as
+authoring layer at the GLB seam; MIT at the pin; exercise
+UNVERIFIED), shipped in the tree per DC1. Rendering is
+plain text and the tab says so (DC3): markdown structure
+is carried by the source's own line breaks.
+
+## Tests
+
+`python3 -m unittest discover -s tests` — **54 tests, all
+green on final bytes** (the 38 from 11015/11018 untouched
+and passing, + 16 new in `tests/test_forma_update.py`).
+New coverage: check states from the primary manifest
+(available / current / ahead-as-fact), unknown with reason
+when no source answers, the clone fallback graded as such,
+upstream id mismatch as unknown; apply end-to-end against
+a local bare remote (verdict line exact, installed tree
+replaced, snapshot in the state dir holding the pre-update
+manifest and never inside the plugins dir, rescan+enable
+argv logged by the fake shell verbs, verdict + state
+persisted), ahead refusal with the local tree byte-untouched
+and no snapshot taken, already-current, id-mismatch
+refusal; the new forma-state keys (defaults, round-trips,
+enum validation); statics (manifest 0.3.0, the five tab
+seats and the update group's label in Panel.qml, the Docs
+files shipped).
+
+## Grades, honestly
+
+- **QML device rendering: UNVERIFIED** (no QML runtime on
+  this VM; delimiter balance verified — Panel.qml 254/254
+  braces, 431/431 parens, 26/26 brackets — and the tab
+  pattern follows the fleet's group/visibility shape). The
+  first device render is the acceptance test.
+- Update check/apply: PROVEN against the local bare remote
+  and fake shell verbs, at the same grade as the manager's
+  identical mechanics (SOM-DOC-11027).
+- **Forma exercise remains UNVERIFIED, unchanged by this
+  wave**: the real forma binary has still never run here
+  (no cargo on this VM); every forma number in the tree is
+  REPORTED from the harvest, and the first real install on
+  the founder's box is still the acceptance test.
+- Nothing pushed, nothing installed on the founder's box.
+  Manifest 0.3.0; dist/forma-panel.zip rebuilt (27 entries,
+  top folder somacomarchy.forma/).

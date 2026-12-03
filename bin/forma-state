@@ -26,6 +26,25 @@
 #                   spends from the same budget).
 #   chatHistoryDepth int 0..50, default 8 — prior chat exchanges
 #                   sent with each chat ask.
+#   activeTab       enum server|script|chat|state|docs,
+#                   default server — the tab seat the panel
+#                   reopens on (SOM-DOC-11039; the tab grammar
+#                   of SOM-DOC-11033 B1: the active tab is part
+#                   of the panel's state slice).
+#   updateState     enum unchecked|current|available|ahead|
+#                   unknown, default unchecked — the last PLUGIN
+#                   update check's typed state (SOM-DOC-11016
+#                   vocabulary), written by bin/forma-update-
+#                   check / bin/forma-update, read by the State
+#                   tab (ST1). This is the PANEL's update state;
+#                   the forma ENGINE's install state lives in
+#                   the install receipt, a different thing.
+#   updateReason    string <=400 chars, default "" — the
+#                   reason riding updateState (required when
+#                   the state is unknown).
+#   lastVerdict     string <=400 chars, default "" — the most
+#                   recent verdict: line this panel produced
+#                   (plugin update apply), for ST5.
 #
 # Corrupt-file discipline: a state file that does not parse is
 # reported on stderr and PRESERVED (renamed aside), never
@@ -38,7 +57,7 @@
 state_dir="${FORMA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/forma}"
 state_file="$state_dir/ui-state.json"
 
-defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8}'
+defaults='{"serverPort": 8791, "serverWorkers": 4, "strictDefault": true, "renderSize": 512, "autoStartServer": false, "expanded": false, "chatMaxTokens": 8192, "chatHistoryDepth": 8, "activeTab": "server", "updateState": "unchecked", "updateReason": "", "lastVerdict": ""}'
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "forma-state: jq not found on PATH" >&2
@@ -111,8 +130,26 @@ case "${1:-}" in
           || { echo "forma-state: $key must be true or false" >&2; exit 2; }
         jqarg=(--argjson v "$value")
         ;;
+      activeTab)
+        case "$value" in
+          server|script|chat|state|docs) ;;
+          *) echo "forma-state: activeTab must be server | script | chat | state | docs" >&2; exit 2 ;;
+        esac
+        jqarg=(--arg v "$value")
+        ;;
+      updateState)
+        case "$value" in
+          unchecked|current|available|ahead|unknown) ;;
+          *) echo "forma-state: updateState must be unchecked | current | available | ahead | unknown" >&2; exit 2 ;;
+        esac
+        jqarg=(--arg v "$value")
+        ;;
+      updateReason|lastVerdict)
+        if (( ${#value} > 400 )); then value="${value:0:400}"; fi
+        jqarg=(--arg v "$value")
+        ;;
       *)
-        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth)" >&2
+        echo "forma-state: unknown key '$key' (serverPort | serverWorkers | strictDefault | renderSize | autoStartServer | expanded | chatMaxTokens | chatHistoryDepth | activeTab | updateState | updateReason | lastVerdict)" >&2
         exit 2
         ;;
     esac

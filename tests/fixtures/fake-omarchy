@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fake omarchy CLI for the forma plugin-update tests: log
+# argv and succeed (plugin enable is the shell's act; the
+# plugin's own logic is what is under test).
+if [[ -n ${FORMA_FAKE_ARGV_LOG:-} ]]; then
+  printf 'omarchy %s\n' "$*" >> "$FORMA_FAKE_ARGV_LOG"
+fi
+exit 0

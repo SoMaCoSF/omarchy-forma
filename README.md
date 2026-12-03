@@ -9,13 +9,12 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.2.0
+- **Version:** 0.3.0
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
 
 ---
-
 <!-- SOM-DOC-11015-v1.0.0 -->
 <!-- Ghost Catalog: SOM-DOC-11015 | Forma panel somacomarchy.forma | SoMaCoSF -->
 
@@ -63,6 +62,21 @@ headless-Blender stack.
   on your tap, through this plugin's own verbs. Geometry
   proposals never execute here; the card states what the
   Blender lane would invoke.
+- **Organized in tabs (SOM-DOC-11039).** Server (the engine:
+  install, forma-server, server settings), Script (the editor
+  and runs), Chat (the chat call and its settings), State
+  (this panel's own truth), Docs (the shipped docs, read
+  in-panel). The panel reopens on the tab you left it on.
+- **Updates itself — the panel, not the engine.** The State
+  tab carries the fleet update contract (SOM-DOC-11016):
+  Check reads this panel's repo manifest and reports current
+  / available / ahead / unknown; Update (enabled only on
+  available) snapshots the installed panel to the state dir,
+  clones its own repo, copies it over, rescans and enables,
+  and ends with one verdict line. That is a different act
+  from Install/Refresh on the Server tab, which rebuilds the
+  forma ENGINE at its pin and never changes this panel —
+  the two are labeled separately everywhere they appear.
 
 ## Settings are panel controls
 
@@ -88,10 +102,14 @@ the server pidfile/log, and run records (`runs/`).
 | `forma-server-ctl` | `start` / `stop` / `status` / `autostart` for forma-server |
 | `forma-run` | one CLI run (eval/render/draw) with a typed JSON envelope |
 | `forma-state` | the panel's settings store (`get` / `set`) |
+| `forma-chat` | the native chat call on this surface (`ask` / `thread` / proposal taps) |
+| `forma-update-check` | the PLUGIN update check: one typed JSON state (SOM-DOC-11016) |
+| `forma-update` | the PLUGIN update apply: snapshot → clone → copy → rescan/enable → one `verdict:` line |
 
 ## Tests
 
-`python3 -m unittest discover -s tests -v` — 24 tests over the
-five verbs, using a fake toolchain (fake git/cargo/forma) in
-place of the real Rust build. QML device rendering is
-UNVERIFIED; see BUILD.md for the full grading.
+`python3 -m unittest discover -s tests -v` — the verbs and
+the update contract, using a fake toolchain (fake
+git/cargo/forma) in place of the real Rust build and a local
+bare remote for the plugin's own repo. QML device rendering
+is UNVERIFIED; see BUILD.md for the full grading.

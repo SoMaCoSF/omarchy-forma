@@ -39,12 +39,27 @@ import qs.Commons
 // file editing, ever.
 //
 // Chat (SOM-DOC-11018): this panel also carries the native
-// chat call on the forma surface — the Chat group below talks
+// chat call on the forma surface — the Chat tab below talks
 // to the local model through bin/forma-chat, which assembles
 // each turn from this surface's state (current script, latest
 // run receipts) and renders the model's typed proposals as
 // tap-to-execute cards. Geometry proposals are design cards
 // for the headless Blender lane and never execute here.
+//
+// Tabs (SOM-DOC-11039, Panel Standard B1): the panel's groups
+// are tab seats — Server (engine install + forma-server
+// lifecycle + server settings), Script (the editor and runs),
+// Chat (the chat call + chat settings), State (this panel's
+// own truth: identity, the PLUGIN update button, health,
+// footprint, records, verdicts), Docs (the shipped docs, read
+// in-panel). The panel reopens on the tab it was left on
+// (bin/forma-state activeTab).
+//
+// Two updates live in this panel and are never the same
+// thing: the ENGINE install/refresh (Server tab,
+// bin/forma-install, the pinned forma build) and the PLUGIN
+// update (State tab, bin/forma-update, this panel from its
+// repo). The labels say which is which, both ways.
 Item {
   id: root
 
@@ -69,6 +84,26 @@ Item {
   readonly property string runPath: pluginDir + "bin/forma-run"
   readonly property string statePath: pluginDir + "bin/forma-state"
   readonly property string chatPath: pluginDir + "bin/forma-chat"
+  readonly property string updateCheckPath: pluginDir + "bin/forma-update-check"
+  readonly property string updatePath: pluginDir + "bin/forma-update"
+  readonly property string docsDir: pluginDir + "docs"
+
+  // Tab seats (SOM-DOC-11039): the active tab is part of the
+  // panel's state slice — persisted through bin/forma-state,
+  // restored on open, so the panel reopens as it was left.
+  property string activeTab: "server"
+
+  // Plugin update (SOM-DOC-11016 via the State tab): the last
+  // check verb result (typed JSON) and the last apply verdict
+  // line. The ENGINE install state is probe.install — a
+  // different thing, on the Server tab.
+  property var updateCheck: null
+  property string updateVerdict: ""
+
+  // Docs seat (DC1–DC4): the selected shipped doc and its
+  // text, read from the tree at selection time — no copy.
+  property string docName: ""
+  property string docText: ""
 
   // Chat surface state (SOM-DOC-11018, the native chat call on
   // this surface): the thread as bin/forma-chat reports it, and
@@ -220,6 +255,7 @@ Item {
     expanded = probe.expanded
     chatMaxTokens = probe.cfgChatMaxTokens
     chatHistoryDepth = probe.cfgChatHistoryDepth
+    activeTab = probe.cfgActiveTab
   }
 
   function saveSetting(key, value) {
@@ -250,6 +286,94 @@ Item {
     if (ctlProcess.running) return
     ctlProcess.command = [ctlPath, verb]
     ctlProcess.running = true
+  }
+
+  // ---- tabs (SOM-DOC-11039) --------------------------------
+
+  function setTab(name) {
+    if (root.activeTab === name) return
+    root.activeTab = name
+    root.saveSetting("activeTab", name)
+    if (name === "docs" && root.docName === "")
+      root.loadDoc("README.md")
+  }
+
+  // ---- plugin update (SOM-DOC-11016, State tab) ------------
+  // This updates the PANEL from its repo. The forma ENGINE's
+  // install/refresh is root.install() on the Server tab —
+  // the two are labeled separately everywhere they appear.
+
+  function checkUpdate() {
+    if (updateCheckProcess.running) return
+    updateCheckProcess.running = true
+  }
+
+  function applyUpdate() {
+    if (updateProcess.running) return
+    if (!root.updateCheck || root.updateCheck.state !== "available")
+      return
+    root.updateVerdict = ""
+    updateProcess.running = true
+  }
+
+  // Gloss-first readout of a typed update state (contract §4).
+  function updateGloss(state, reason, current, upstream) {
+    if (state === "current")
+      return "Up to date (" + current + ")"
+    if (state === "available")
+      return "Update available: " + current + " → " + upstream
+    if (state === "ahead")
+      return "This build (" + current + ") is ahead of the published "
+        + upstream + " — nothing to install"
+    if (state === "unknown")
+      return "Could not check — " + (reason || "no reason given")
+    return "Not checked yet — Check reads the repo's manifest and says which of current / available / ahead / unknown this panel is."
+  }
+
+  function updateReadout() {
+    if (root.updateCheck) {
+      var c = root.updateCheck.components
+        && root.updateCheck.components[0]
+      return root.updateGloss(root.updateCheck.state,
+        c ? c.reason : null,
+        c && c.current ? String(c.current.version || "?") : "?",
+        c && c.upstream ? String(c.upstream.version || "?") : "?")
+    }
+    // No fresh check this session: read the state the check
+    // verb persisted (it survives restarts), without inventing
+    // the versions it did not store.
+    var cached = probe.cfgUpdateState
+    if (cached === "current")
+      return "Up to date (" + probe.pluginVersion
+        + ") — the last check this panel ran"
+    if (cached === "available")
+      return "Update available — the last check this panel ran said so; Check again for the versions"
+    if (cached === "ahead")
+      return "This build (" + probe.pluginVersion
+        + ") is ahead of the published one — nothing to install"
+    if (cached === "unknown")
+      return "Could not check — "
+        + (probe.cfgUpdateReason || "no reason was kept")
+    return root.updateGloss("unchecked", null, probe.pluginVersion, "?")
+  }
+
+  // ---- docs seat (SOM-DOC-11039, DC1–DC4) -------------------
+
+  function loadDoc(name) {
+    root.docName = name
+    var path = name === "docs/HARVEST-VERDICT.md"
+      ? docsDir + "/HARVEST-VERDICT.md"
+      : pluginDir + name
+    docProcess.command = ["cat", path]
+    docProcess.running = true
+  }
+
+  function fmtBytes(v) {
+    if (v === null || v === undefined) return "—"
+    var n = Number(v)
+    if (n < 1024) return n + " B"
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB"
+    return (n / (1024 * 1024)).toFixed(1) + " MB"
   }
 
   function runForma(sub) {
@@ -400,6 +524,55 @@ Item {
     }
   }
 
+  Process {
+    id: updateCheckProcess
+    running: false
+    command: [root.updateCheckPath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        var r = root.parseJson(text)
+        if (r && r.state) root.updateCheck = r
+        else root.updateCheck = { state: "unknown",
+          components: [{ reason: "the check verb returned no readable result" }] }
+      }
+    }
+  }
+
+  Process {
+    id: updateProcess
+    running: false
+    command: [root.updatePath]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        // The verdict is the apply verb's last line (contract).
+        var lines = String(text || "").trim().split("\n")
+        for (var i = lines.length - 1; i >= 0; i--) {
+          if (lines[i].indexOf("verdict:") === 0) {
+            root.updateVerdict = lines[i]
+            break
+          }
+        }
+        if (root.updateVerdict === "")
+          root.updateVerdict = "verdict: the update returned no verdict line"
+        root.updateCheck = null
+        probe.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: docProcess
+    running: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: function (text) {
+        root.docText = String(text || "")
+      }
+    }
+  }
+
   FloatingWindow {
     id: window
     title: "Forma"
@@ -506,11 +679,44 @@ Item {
             wrapMode: Text.Wrap
           }
 
+          // Tab seats (SOM-DOC-11039): Server / Script / Chat /
+          // State / Docs. The active tab persists through
+          // bin/forma-state; the panel reopens as it was left.
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+
+            Repeater {
+              model: [
+                { tabId: "server", label: "Server" },
+                { tabId: "script", label: "Script" },
+                { tabId: "chat", label: "Chat" },
+                { tabId: "state", label: "State" },
+                { tabId: "docs", label: "Docs" }
+              ]
+
+              Button {
+                text: modelData.label
+                highlighted: root.activeTab === modelData.tabId
+                onClicked: root.setTab(modelData.tabId)
+              }
+            }
+
+            Text {
+              Layout.fillWidth: true
+              text: "Server = the forma engine · State = this panel itself"
+              color: Qt.darker(Color.foreground, 1.6)
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+          }
+
           // Not installed: say what Install does, plainly.
           GroupBox {
             Layout.fillWidth: true
             title: "Forma is not installed"
-            visible: probe.status !== null && !probe.installed
+            visible: root.activeTab === "server"
+              && probe.status !== null && !probe.installed
 
             ColumnLayout {
               anchors.fill: parent
@@ -541,7 +747,8 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Install is off the pin"
-            visible: probe.installed && !probe.pinCurrent
+            visible: root.activeTab === "server"
+              && probe.installed && !probe.pinCurrent
 
             ColumnLayout {
               anchors.fill: parent
@@ -568,7 +775,7 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Status"
-            visible: probe.installed
+            visible: root.activeTab === "server" && probe.installed
 
             ColumnLayout {
               anchors.fill: parent
@@ -614,6 +821,7 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "GPU / CUDA (status only)"
+            visible: root.activeTab === "server"
 
             ColumnLayout {
               anchors.fill: parent
@@ -658,6 +866,7 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "forma-server (HTTP worker)"
+            visible: root.activeTab === "server"
 
             ColumnLayout {
               anchors.fill: parent
@@ -692,9 +901,20 @@ Item {
               Text {
                 Layout.fillWidth: true
                 text: "The server is forma's opt-in HTTP worker for agent "
-                  + "pipelines. The CLI below and the forma-mcp stdio server "
-                  + "do not need it. Port and workers are Settings below and "
-                  + "apply at the next start."
+                  + "pipelines. The CLI on the Script tab and the forma-mcp "
+                  + "stdio server do not need it. Port and workers are "
+                  + "Settings below and apply at the next start."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Engine vs panel: Install / Refresh above rebuilds "
+                  + "the forma ENGINE at its pin. Updating this PANEL "
+                  + "from its repo is a different act — it lives on the "
+                  + "State tab, and neither act does the other's job."
                 color: Qt.darker(Color.foreground, 1.5)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
@@ -705,6 +925,7 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Run a script"
+            visible: root.activeTab === "script"
 
             ColumnLayout {
               anchors.fill: parent
@@ -773,6 +994,7 @@ Item {
           GroupBox {
             Layout.fillWidth: true
             title: "Chat — this surface, with the local model"
+            visible: root.activeTab === "chat"
 
             ColumnLayout {
               anchors.fill: parent
@@ -1001,12 +1223,87 @@ Item {
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Chat settings — stored by the panel itself (bin/forma-state); they apply to the next ask."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Chat max tokens"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: chatMaxTokensBox
+                  from: 256
+                  to: 32768
+                  stepSize: 256
+                  editable: true
+                  value: root.chatMaxTokens
+                  onValueModified: {
+                    root.chatMaxTokens = value
+                    root.saveSetting("chatMaxTokens", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "generation budget per chat ask — reasoning spends from the same budget"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Text {
+                  text: "Chat history"
+                  color: Color.foreground
+                  font.pixelSize: Style.font.body
+                  Layout.preferredWidth: 130
+                }
+
+                SpinBox {
+                  id: chatHistoryDepthBox
+                  from: 0
+                  to: 50
+                  stepSize: 1
+                  editable: true
+                  value: root.chatHistoryDepth
+                  onValueModified: {
+                    root.chatHistoryDepth = value
+                    root.saveSetting("chatHistoryDepth", value)
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "prior chat exchanges sent with each ask (0 = the model sees only the surface state and your new message)"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
             }
           }
 
           GroupBox {
             Layout.fillWidth: true
             title: "Settings"
+            visible: root.activeTab === "server"
 
             ColumnLayout {
               anchors.fill: parent
@@ -1169,67 +1466,258 @@ Item {
                 }
               }
 
-              RowLayout {
+              Text {
                 Layout.fillWidth: true
-                spacing: Style.space(8)
+                text: "Settings are stored by the panel itself (bin/forma-state) — no file editing. Port and workers apply at the next server start; strict and render size apply to the next run. Chat settings live on the Chat tab."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
 
-                Text {
-                  text: "Chat max tokens"
-                  color: Color.foreground
-                  font.pixelSize: Style.font.body
-                  Layout.preferredWidth: 130
-                }
+          // ---- State tab (SOM-DOC-11039, ST1–ST5) ------------
+          // This panel's own truth, rendered from its own
+          // probe/state verbs — nothing re-measured here.
 
-                SpinBox {
-                  id: chatMaxTokensBox
-                  from: 256
-                  to: 32768
-                  stepSize: 256
-                  editable: true
-                  value: root.chatMaxTokens
-                  onValueModified: {
-                    root.chatMaxTokens = value
-                    root.saveSetting("chatMaxTokens", value)
-                  }
-                }
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Identity — this panel"
+            visible: root.activeTab === "state"
 
-                Text {
-                  Layout.fillWidth: true
-                  text: "generation budget per chat ask — reasoning spends from the same budget"
-                  color: Qt.darker(Color.foreground, 1.5)
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
-                }
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Plugin: " + probe.pluginId + " · version "
+                  + (probe.pluginVersion || "?")
+                  + " (the installed manifest, read from bytes)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Plugin update state: " + root.updateReadout()
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Checked against SoMaCoSF/omarchy-forma — the repo's manifest fetch (primary source), a clone of the repo (fallback). The forma ENGINE's state is a different thing: it lives on the Server tab (pin ead121e, the install receipt)."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Plugin update — this panel, not the engine"
+            visible: root.activeTab === "state"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Updates this PANEL (somacomarchy.forma) from its GitHub repo: snapshot to the state dir, clone, copy over, rescan and enable, one verdict. It never touches the forma engine — the engine's pinned build is installed and refreshed from the Server tab, and an engine refresh never changes this panel. An installed build ahead of the repo is stated, never overwritten."
+                color: Qt.darker(Color.foreground, 1.3)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
               }
 
               RowLayout {
                 Layout.fillWidth: true
                 spacing: Style.space(8)
 
-                Text {
-                  text: "Chat history"
-                  color: Color.foreground
-                  font.pixelSize: Style.font.body
-                  Layout.preferredWidth: 130
+                Button {
+                  text: updateCheckProcess.running ? "Checking…" : "Check"
+                  enabled: !updateCheckProcess.running && !updateProcess.running
+                  onClicked: root.checkUpdate()
                 }
 
-                SpinBox {
-                  id: chatHistoryDepthBox
-                  from: 0
-                  to: 50
-                  stepSize: 1
-                  editable: true
-                  value: root.chatHistoryDepth
-                  onValueModified: {
-                    root.chatHistoryDepth = value
-                    root.saveSetting("chatHistoryDepth", value)
-                  }
+                Button {
+                  text: updateProcess.running ? "Updating…" : "Update panel"
+                  enabled: root.updateCheck !== null
+                    && root.updateCheck.state === "available"
+                    && !updateProcess.running && !updateCheckProcess.running
+                  onClicked: root.applyUpdate()
                 }
 
                 Text {
                   Layout.fillWidth: true
-                  text: "prior chat exchanges sent with each ask (0 = the model sees only the surface state and your new message)"
+                  text: root.updateCheck
+                    ? root.updateReadout()
+                    : "Update is enabled only when a check reads available."
                   color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              TextEdit {
+                Layout.fillWidth: true
+                visible: root.updateVerdict !== "" || probe.cfgLastVerdict !== ""
+                text: root.updateVerdict !== ""
+                  ? root.updateVerdict : probe.cfgLastVerdict
+                readOnly: true
+                selectByMouse: true
+                color: Color.foreground
+                font.pixelSize: Style.font.caption
+                wrapMode: TextEdit.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Health — what this panel owns"
+            visible: root.activeTab === "state"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: !probe.status ? "Probe: no answer yet"
+                  : probe.error !== "" ? "Probe: " + probe.error
+                  : "Probe: answering (20s interval) — the fields below are its last read, not a re-measurement"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: probe.installed
+                  ? "Engine: installed — forma " + probe.version
+                    + " · pin " + probe.pinShort
+                    + (probe.pinCurrent ? " (current)" : " (STALE)")
+                  : "Engine: not installed (Server tab installs it)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: probe.serverRunning
+                  ? "forma-server: running on 127.0.0.1:" + probe.serverPort
+                    + (probe.serverHealth ? " · health ok" : "")
+                  : "forma-server: not running (the CLI and MCP server work without it)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Settings store: bin/forma-state → "
+                  + (probe.stateDir ? probe.stateDir + "/ui-state.json" : "the panel state dir")
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "State footprint"
+            visible: root.activeTab === "state"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: "State dir: " + (probe.stateDir || "—")
+                  + " · total " + root.fmtBytes(probe.footprint
+                      ? probe.footprint.totalBytes : null)
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: probe.fpEntries
+                  ? "install receipt " + root.fmtBytes(probe.fpEntries.installReceipt)
+                    + " · runs/ " + root.fmtBytes(probe.fpEntries.runs)
+                    + " · chat thread " + root.fmtBytes(probe.fpEntries.chatThread)
+                    + " · backups/ " + root.fmtBytes(probe.fpEntries.backups)
+                    + " · ui-state " + root.fmtBytes(probe.fpEntries.uiState)
+                  : "footprint not read yet"
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Backups of this panel (plugin update snapshots) live under backups/ here — never inside the plugins dir, where a second manifest would break plugin add."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Records this surface has written"
+            visible: root.activeTab === "state"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Text {
+                Layout.fillWidth: true
+                text: "Chat thread: " + probe.threadRecords
+                  + " records (chat-thread.jsonl in the state dir, keyed surface: forma — importable by imbuuid-mem)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Run receipts: " + probe.runReceipts
+                  + " (runs/*.receipt.json — one envelope per completed run, the chat adapter's evidence)"
+                color: Color.foreground
+                font.pixelSize: Style.font.body
+                wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Last verdicts"
+            visible: root.activeTab === "state"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(4)
+
+              Repeater {
+                model: probe.verdicts
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "· " + String(modelData)
+                  color: Color.foreground
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.Wrap
                 }
@@ -1237,10 +1725,76 @@ Item {
 
               Text {
                 Layout.fillWidth: true
-                text: "Settings are stored by the panel itself (bin/forma-state) — no file editing. Port and workers apply at the next server start; strict and render size apply to the next run; chat settings apply to the next ask."
+                visible: probe.verdicts.length === 0
+                text: "This panel has produced no verdicts yet — nothing installed, run, or updated since its state began."
                 color: Qt.darker(Color.foreground, 1.5)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
+              }
+            }
+          }
+
+          // ---- Docs seat (SOM-DOC-11039, DC1–DC4) ------------
+
+          GroupBox {
+            Layout.fillWidth: true
+            title: "Docs — shipped with this panel"
+            visible: root.activeTab === "docs"
+
+            ColumnLayout {
+              anchors.fill: parent
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                text: "These are files in the plugin tree — what the repo ships is what you read here; there is no second copy. Rendering is plain text (Panel Standard DC3): the markdown's structure is carried by its own line breaks, and diagrams show as their source text."
+                color: Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Button {
+                  text: "README"
+                  highlighted: root.docName === "README.md"
+                  onClicked: root.loadDoc("README.md")
+                }
+
+                Button {
+                  text: "BUILD record"
+                  highlighted: root.docName === "BUILD.md"
+                  onClicked: root.loadDoc("BUILD.md")
+                }
+
+                Button {
+                  text: "Harvest verdict"
+                  highlighted: root.docName === "docs/HARVEST-VERDICT.md"
+                  onClicked: root.loadDoc("docs/HARVEST-VERDICT.md")
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: root.docName === ""
+                    ? "pick a doc"
+                    : root.docName + " — from the installed tree"
+                  color: Qt.darker(Color.foreground, 1.5)
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              TextEdit {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 430
+                text: root.docText
+                readOnly: true
+                selectByMouse: true
+                color: Color.foreground
+                font.pixelSize: Style.font.caption
+                wrapMode: TextEdit.Wrap
               }
             }
           }

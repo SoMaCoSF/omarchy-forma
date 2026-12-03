@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11039 | somacomarchy.forma | SoMaCoSF
+"""somacomarchy.forma PLUGIN update apply (SOM-DOC-11016
+contract, adopted for this panel in SOM-DOC-11039).
+
+Updates THIS PANEL from its own repo, SoMaCoSF/omarchy-forma.
+It never touches the forma ENGINE: the engine's pinned build
+is installed/refreshed by bin/forma-install on the Server
+tab, and nothing here re-runs it. Two different things, two
+different verbs, labeled separately in the panel.
+
+Steps (the contract's names; a failure stops at the named
+step and the verdict says which):
+  check    — installed manifest readable; the repo clone's
+             manifest id verified against the plugin id;
+             an installed build AHEAD of the repo is refused
+             here (a local build is never overwritten by the
+             repo copy — the fleet's RYD rule), and versions
+             that cannot be ordered are refused, not guessed.
+  fetch    — clone/pull the plugin's own repo into the state
+             dir's clones/.
+  snapshot — copy the installed plugin dir to the state dir's
+             backups/ (OUTSIDE ~/.config/omarchy/plugins/ —
+             a backup inside the plugins dir is a second
+             manifest with the same id and breaks plugin add).
+  install  — replace the installed tree with the clone's
+             root (.git excluded).
+  restart  — omarchy-shell shell rescanPlugins, then
+             omarchy plugin enable <id> (the sequence
+             `omarchy plugin add` runs after placing files).
+  verdict  — exactly one `verdict:` line, last on stdout.
+
+Progress lines may precede the verdict. Apply is idempotent
+and refuses to run concurrently with itself (pidfile). The
+verdict is persisted through bin/forma-state (lastVerdict,
+updateState) so the State tab's ST5 shows it.
+
+Usage: forma-update
+"""
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import sys
+import time
+
+_here = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader(
+    "forma_update_check", os.path.join(_here, "forma-update-check"))
+_spec = importlib.util.spec_from_loader("forma_update_check", _loader)
+chk = importlib.util.module_from_spec(_spec)
+_loader.exec_module(chk)
+
+PLUGIN_ID = chk.PLUGIN_ID
+
+
+def persist(key, value):
+    import subprocess
+    try:
+        subprocess.run([os.path.join(_here, "forma-state"), "set",
+                        key, value], capture_output=True, timeout=15)
+    except Exception:
+        pass
+
+
+def apply(runner=None):
+    runner = runner or chk.run_cmd
+    lines = []
+    state = chk.state_dir()
+    os.makedirs(state, exist_ok=True)
+    pidfile = os.path.join(state, "update.pid")
+
+    def verdict(text, success_state=None):
+        persist("lastVerdict", text)
+        if success_state:
+            persist("updateState", success_state)
+            persist("updateReason", "")
+        return lines, text
+
+    def fail(step, reason):
+        return verdict("verdict: failed at step %s: %s"
+                       % (step, reason))
+
+    # Concurrency guard (the contract: apply refuses to run
+    # concurrently with itself).
+    if os.path.isfile(pidfile):
+        try:
+            with open(pidfile) as fh:
+                other = int(fh.read().strip() or "0")
+        except Exception:
+            other = 0
+        if other > 0:
+            try:
+                os.kill(other, 0)
+                return fail("check", "another forma-update is "
+                            "already running (pid %d)" % other)
+            except OSError:
+                pass  # stale pidfile; take over
+    with open(pidfile, "w") as fh:
+        fh.write(str(os.getpid()))
+    try:
+        return _apply(runner, lines, fail, verdict)
+    finally:
+        try:
+            os.unlink(pidfile)
+        except OSError:
+            pass
+
+
+def _apply(runner, lines, fail, verdict):
+    root = chk.plugin_root()
+    installed = chk.read_json_file(os.path.join(root, "manifest.json"))
+    if not isinstance(installed, dict):
+        return fail("check", "the installed manifest.json cannot "
+                    "be read — refusing to update what cannot be "
+                    "identified")
+    if installed.get("id") != PLUGIN_ID:
+        return fail("check", "the installed manifest id is %r, "
+                    "not %r — refusing to replace a different "
+                    "plugin" % (installed.get("id"), PLUGIN_ID))
+    installed_version = installed.get("version")
+
+    dest = chk.clone_dir()
+    ok, action, err = chk.clone_or_pull(chk.repo_url(), dest, runner)
+    if not ok:
+        return fail("fetch", "could not %s %s: %s"
+                    % (action, chk.repo_url(), err))
+    lines.append("forma-update: fetch: %s %s -> %s"
+                 % (action, chk.repo_url(), dest))
+
+    src = chk.read_json_file(os.path.join(dest, "manifest.json"))
+    if not isinstance(src, dict):
+        return fail("check", "the cloned repo has no readable "
+                    "manifest.json")
+    if src.get("id") != PLUGIN_ID:
+        return fail("check", "the cloned repo's manifest id is "
+                    "%r, not %r — refusing to install a mismatched "
+                    "plugin" % (src.get("id"), PLUGIN_ID))
+    repo_version = src.get("version")
+    cmp = chk.compare_versions(installed_version, repo_version)
+    if cmp is None:
+        return fail("check", "versions cannot be ordered "
+                    "(installed %r, repo %r) — refusing to replace "
+                    "what cannot be compared"
+                    % (installed_version, repo_version))
+    if cmp > 0:
+        # The RYD rule: an installed build ahead of the repo
+        # (a branch build, a local tranche) is never overwritten
+        # by the repo copy, and never offered as a downgrade.
+        return fail("check", "installed %s is ahead of the "
+                    "repo's %s — refusing to overwrite a newer "
+                    "local build" % (installed_version, repo_version))
+    if cmp == 0:
+        return verdict("verdict: already current (%s)"
+                       % installed_version, success_state="current")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(chk.state_dir(), "backups", PLUGIN_ID, stamp)
+    try:
+        os.makedirs(os.path.dirname(backup), exist_ok=True)
+        shutil.copytree(root, backup)
+    except Exception as exc:
+        return fail("snapshot", "could not copy the installed "
+                    "plugin to %s (%s) — not updating" % (backup, exc))
+    lines.append("forma-update: snapshot: pre-update copy at %s"
+                 % backup)
+
+    try:
+        shutil.rmtree(root)
+        shutil.copytree(dest, root,
+                        ignore=shutil.ignore_patterns(".git"))
+    except Exception as exc:
+        return fail("install", "could not copy the repo clone to "
+                    "%s (%s) — the pre-update copy is at %s"
+                    % (root, exc, backup))
+    lines.append("forma-update: install: repo clone -> %s" % root)
+
+    rc, out = runner(["omarchy-shell", "shell", "rescanPlugins"])
+    if rc != 0:
+        return fail("restart", "omarchy-shell shell rescanPlugins "
+                    "failed (exit %s): %s" % (rc, chk._tail(out)))
+    rc, out = runner(["omarchy", "plugin", "enable", PLUGIN_ID])
+    if rc != 0:
+        return fail("restart", "omarchy plugin enable %s failed "
+                    "(exit %s): %s" % (PLUGIN_ID, rc, chk._tail(out)))
+    lines.append("forma-update: restart: rescanPlugins + plugin "
+                 "enable %s" % PLUGIN_ID)
+
+    return verdict("verdict: updated plugin %s -> %s — restart "
+                   "the shell to load it"
+                   % (installed_version, repo_version),
+                   success_state="current")
+
+
+def main():
+    lines, verdict_line = apply()
+    for line in lines:
+        print(line)
+    print(verdict_line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

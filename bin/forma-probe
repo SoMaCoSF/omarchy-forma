@@ -17,6 +17,10 @@
 #     driver, and never asks forma to use a GPU it does not
 #     need.
 #   - settings: this panel's own state (bin/forma-state get).
+#   - plugin / footprint / records / verdicts: the State tab's
+#     raw material (SOM-DOC-11039, ST1/ST3/ST4/ST5) — this
+#     panel's own manifest version, its state dir's footprint,
+#     the records this surface has written, its last verdicts.
 # The QML never invents state: a field this script could not
 # read stays null/false and the panel says so.
 #
@@ -85,6 +89,62 @@ tess_state=false; [[ -d $tessera_state ]] && tess_state=true
 # --- settings ------------------------------------------------
 settings="$("$here/forma-state" get 2>/dev/null || echo 'null')"
 
+# --- plugin identity (State tab ST1, SOM-DOC-11039) ----------
+# This panel's own manifest, read from the tree the probe
+# lives in — the installed version is a byte fact, not a claim.
+plugin_id=null
+plugin_version=null
+manifest_file="$here/../manifest.json"
+if [[ -f $manifest_file ]] && jq -e '.' "$manifest_file" >/dev/null 2>&1; then
+  plugin_id="$(jq -c '.id // null' "$manifest_file")"
+  plugin_version="$(jq -c '.version // null' "$manifest_file")"
+fi
+
+# --- state footprint (ST3) ------------------------------------
+# Where this panel keeps things, and how big each named piece
+# is. A piece that does not exist reports null, never 0-by-lie.
+size_of() {
+  if [[ -e $1 ]]; then du -sb "$1" 2>/dev/null | cut -f1; else echo null; fi
+}
+fp_total="$(size_of "$state_dir")"
+fp_receipt="$(size_of "$receipt")"
+fp_runs="$(size_of "$state_dir/runs")"
+fp_thread="$(size_of "$state_dir/chat-thread.jsonl")"
+fp_backups="$(size_of "$state_dir/backups")"
+fp_uistate="$(size_of "$state_dir/ui-state.json")"
+
+# --- records this surface has written (ST4) -------------------
+# Forma's store is its own thread log + run receipts (the
+# surface's records, counted from the store itself).
+thread_count=0
+if [[ -f $state_dir/chat-thread.jsonl ]]; then
+  thread_count="$(wc -l < "$state_dir/chat-thread.jsonl" | tr -d ' ')"
+fi
+receipt_count=0
+if [[ -d $state_dir/runs ]]; then
+  receipt_count="$(find "$state_dir/runs" -maxdepth 1 -name '*.receipt.json' 2>/dev/null | wc -l | tr -d ' ')"
+fi
+
+# --- last verdicts (ST5) ---------------------------------------
+# Newest first: the plugin update verdict the panel persisted,
+# the engine install receipt, the latest run receipts. Each a
+# sentence; an empty array means this panel has produced no
+# verdicts yet, and the State tab says so.
+verdicts='[]'
+add_verdict() { verdicts="$(jq -c --arg v "$1" '. + [$v]' <<<"$verdicts")"; }
+last_verdict="$(printf '%s' "$settings" | jq -r '.lastVerdict // ""')"
+[[ -n $last_verdict ]] && add_verdict "$last_verdict"
+if [[ $installed == true ]]; then
+  pin_plain="$(printf '%s' "$pin_installed" | jq -r '. // "ead121e"')"
+  add_verdict "engine install: forma $live_version at pin ${pin_plain:0:7} (receipt $receipt)"
+fi
+if [[ -d $state_dir/runs ]]; then
+  while IFS= read -r rf; do
+    line="$(jq -r '"run \(.subcommand // "?"): \(if .ok then "ok (\(.ms // 0) ms)" else "FAILED — \(.error // "forma run failed")" end)"' "$rf" 2>/dev/null || echo '')"
+    [[ -n $line ]] && add_verdict "$line"
+  done < <(ls -t "$state_dir"/runs/*.receipt.json 2>/dev/null | head -n 3)
+fi
+
 jq -n \
   --argjson installed "$installed" \
   --argjson pinInstalled "$pin_installed" \
@@ -102,6 +162,18 @@ jq -n \
   --argjson tessPlugin "$tess_plugin" \
   --argjson tessState "$tess_state" \
   --argjson settings "$settings" \
+  --argjson pluginId "$plugin_id" \
+  --argjson pluginVersion "$plugin_version" \
+  --arg stateDir "$state_dir" \
+  --argjson fpTotal "${fp_total:-null}" \
+  --argjson fpReceipt "${fp_receipt:-null}" \
+  --argjson fpRuns "${fp_runs:-null}" \
+  --argjson fpThread "${fp_thread:-null}" \
+  --argjson fpBackups "${fp_backups:-null}" \
+  --argjson fpUiState "${fp_uistate:-null}" \
+  --argjson threadCount "${thread_count:-0}" \
+  --argjson receiptCount "${receipt_count:-0}" \
+  --argjson verdicts "$verdicts" \
   '{install: {installed: $installed, pin: $pinInstalled,
               pinTarget: $pinTarget, pinCurrent: $pinCurrent,
               version: $version, builtAt: $builtAt, binDir: $binDir},
@@ -111,4 +183,11 @@ jq -n \
           tesseraLane: {binary: $tessBin, plugin: $tessPlugin,
                         state: $tessState}},
     formaGpuNeed: "none",
-    settings: $settings}'
+    settings: $settings,
+    plugin: {id: $pluginId, version: $pluginVersion},
+    footprint: {stateDir: $stateDir, totalBytes: $fpTotal,
+                entries: {installReceipt: $fpReceipt, runs: $fpRuns,
+                          chatThread: $fpThread, backups: $fpBackups,
+                          uiState: $fpUiState}},
+    records: {chatThread: $threadCount, runReceipts: $receiptCount},
+    verdicts: $verdicts}'

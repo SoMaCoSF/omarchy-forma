@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11039 | somacomarchy.forma | SoMaCoSF
+"""somacomarchy.forma PLUGIN update check (SOM-DOC-11016 contract,
+adopted for this panel in SOM-DOC-11039).
+
+This checks the PANEL (this plugin) against its own repo,
+SoMaCoSF/omarchy-forma. It is NOT the forma engine check: the
+engine's install state (pin ead121e, built binaries) lives in
+the install receipt and is refreshed by bin/forma-install on
+the Server tab. Two different things, two different verbs —
+the panel labels them separately so they are never confused.
+
+Read-only. Prints exactly one JSON object on stdout and exits
+0 on every handled path; every failure degrades into the JSON
+as state "unknown" with its reason, never a crash and never a
+false verdict. States are the contract's four: current /
+available / ahead / unknown, computed by dotted-numeric
+version compare — string inequality is forbidden as a compare
+(it flags local builds ahead of the published one as "update
+available").
+
+Sources, graded in the output:
+  primary  — the repo's raw manifest.json fetch
+             (FORMA_PLUGIN_MANIFEST_URL overrides the URL;
+             file:// works, which is the test seam).
+  fallback — a clone/pull of the plugin repo into the state
+             dir's clones/, its manifest read from bytes
+             (FORMA_PLUGIN_REPO_URL overrides the repo).
+
+The typed result is also persisted through bin/forma-state
+(updateState / updateReason) so the State tab (ST1) reads the
+panel's own state; persistence is best-effort and never fails
+the check.
+
+Usage: forma-update-check
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+PLUGIN_ID = "somacomarchy.forma"
+DEFAULT_REPO_URL = "https://github.com/SoMaCoSF/omarchy-forma"
+DEFAULT_MANIFEST_URL = ("https://raw.githubusercontent.com/"
+                        "SoMaCoSF/omarchy-forma/main/manifest.json")
+
+
+def plugin_root():
+    # bin/ lives one level under the plugin root.
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def state_dir():
+    return os.environ.get(
+        "FORMA_STATE_DIR",
+        os.path.join(os.environ.get(
+            "XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+            "omarchy", "forma"))
+
+
+def repo_url():
+    return os.environ.get("FORMA_PLUGIN_REPO_URL", DEFAULT_REPO_URL)
+
+
+def manifest_url():
+    return os.environ.get("FORMA_PLUGIN_MANIFEST_URL",
+                          DEFAULT_MANIFEST_URL)
+
+
+def clone_dir():
+    return os.path.join(state_dir(), "clones", PLUGIN_ID)
+
+
+def read_json_file(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def compare_versions(a, b):
+    """Dotted-numeric compare: -1, 0, 1, or None when either
+    side is not a dotted-numeric version (the contract:
+    unorderable is unknown, never a guess)."""
+    def parts(v):
+        if not isinstance(v, str) or not v:
+            return None
+        out = []
+        for piece in v.strip().lstrip("v").split("."):
+            m = re.match(r"^(\d+)", piece)
+            if not m:
+                return None
+            out.append(int(m.group(1)))
+        return out
+    pa, pb = parts(a), parts(b)
+    if pa is None or pb is None:
+        return None
+    n = max(len(pa), len(pb))
+    pa += [0] * (n - len(pa))
+    pb += [0] * (n - len(pb))
+    if pa < pb:
+        return -1
+    if pa > pb:
+        return 1
+    return 0
+
+
+def run_cmd(cmd, timeout=300):
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except FileNotFoundError:
+        return 127, "%s: not found on PATH" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "%s: timed out after %ss" % (cmd[0], timeout)
+
+
+def _tail(out):
+    return out.strip().splitlines()[-1] if out.strip() else ""
+
+
+def clone_or_pull(url, dest, runner=None):
+    """Clone url into dest, or pull when dest already clones
+    it. A dest whose origin names a different repo is
+    re-cloned — the plugin's own repo is the only source this
+    check trusts. Returns (ok, action, error)."""
+    runner = runner or run_cmd
+    if os.path.isdir(os.path.join(dest, ".git")):
+        rc, out = runner(["git", "-C", dest, "remote", "get-url",
+                          "origin"])
+        if rc == 0 and out.strip() == url:
+            rc, out = runner(["git", "-C", dest, "pull", "--ff-only"])
+            if rc == 0:
+                return True, "pull", None
+            return False, "pull", ("git pull failed (exit %s): %s"
+                                   % (rc, _tail(out)))
+        shutil.rmtree(dest)
+    elif os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    rc, out = runner(["git", "clone", url, dest])
+    if rc != 0:
+        return False, "clone", ("git clone failed (exit %s): %s"
+                                % (rc, _tail(out)))
+    return True, "clone", None
+
+
+def fetch_manifest(url):
+    """Read the upstream manifest from a URL (https or file).
+    Returns (manifest_dict, error)."""
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "somacomarchy.forma-update-check"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode("utf-8", "replace")
+        data = json.loads(body)
+    except Exception as exc:
+        return None, "%s" % exc
+    if not isinstance(data, dict):
+        return None, "the fetched manifest is not a JSON object"
+    return data, None
+
+
+def upstream_manifest():
+    """Return (manifest, source, graded, error). Primary: the
+    raw manifest fetch. Fallback: the state-dir clone's bytes."""
+    man, err = fetch_manifest(manifest_url())
+    if man is not None:
+        return man, "manifest", "primary", None
+    primary_err = err
+    ok, action, cerr = clone_or_pull(repo_url(), clone_dir())
+    if not ok:
+        return None, None, None, (
+            "manifest fetch failed (%s); clone fallback failed: %s"
+            % (primary_err, cerr))
+    man = read_json_file(os.path.join(clone_dir(), "manifest.json"))
+    if man is None:
+        return None, None, None, (
+            "manifest fetch failed (%s); the cloned repo at %s has "
+            "no readable manifest.json" % (primary_err, repo_url()))
+    return man, "clone", "fallback", None
+
+
+def classify(current_version, upstream):
+    """(state, reason) for one component from bytes."""
+    if upstream is None:
+        return "unknown", None  # caller supplies the reason
+    if upstream.get("id") != PLUGIN_ID:
+        return "unknown", ("the upstream manifest id is %r, not %r "
+                           "— the repo and this panel disagree"
+                           % (upstream.get("id"), PLUGIN_ID))
+    up_version = upstream.get("version")
+    cmp = compare_versions(current_version, up_version)
+    if cmp is None:
+        return "unknown", ("versions cannot be ordered (installed "
+                           "%r, upstream %r)"
+                           % (current_version, up_version))
+    if cmp == 0:
+        return "current", None
+    if cmp < 0:
+        return "available", None
+    return "ahead", None
+
+
+def persist(state, reason):
+    """Best-effort: record the typed result in the panel's own
+    state (bin/forma-state), per the contract's panel shape."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    verb = os.path.join(here, "forma-state")
+    for key, value in (("updateState", state),
+                       ("updateReason", reason or "")):
+        try:
+            subprocess.run([verb, "set", key, value],
+                           capture_output=True, timeout=15)
+        except Exception:
+            pass
+
+
+def check():
+    installed = read_json_file(os.path.join(plugin_root(),
+                                            "manifest.json"))
+    current = installed.get("version") if isinstance(installed, dict) \
+        else None
+    component = {
+        "name": "plugin",
+        "current": {"version": current, "pin": None},
+        "upstream": {"version": None, "pin": None,
+                     "source": None, "graded": None},
+        "checked": False,
+        "state": "unknown",
+        "reason": None,
+    }
+    if current is None:
+        component["reason"] = ("the installed manifest.json cannot "
+                               "be read — no honest verdict")
+    else:
+        upstream, source, graded, err = upstream_manifest()
+        if upstream is None:
+            component["reason"] = err
+        else:
+            component["checked"] = True
+            component["upstream"] = {
+                "version": upstream.get("version"), "pin": None,
+                "source": source, "graded": graded}
+            state, reason = classify(current, upstream)
+            component["state"] = state
+            component["reason"] = reason
+    result = {
+        "contract": 1,
+        "pluginId": PLUGIN_ID,
+        "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "state": component["state"],
+        "components": [component],
+    }
+    persist(component["state"], component["reason"])
+    return result
+
+
+def main():
+    print(json.dumps(check()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
