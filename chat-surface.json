@@ -101,6 +101,34 @@
     "key": "Ctrl+Shift+U",
     "scope": "panel"
    }
+  ],
+  "widgets": [
+   {
+    "gloss": "Tessera lane state — whether the local model can be talked to",
+    "id": "lane",
+    "source": "verb:somacomarchy.forma/forma-probe:tessera.state",
+    "type": "state"
+   },
+   {
+    "gloss": "forma engine install state",
+    "id": "install",
+    "source": "verb:somacomarchy.forma/forma-probe:install.state",
+    "type": "state"
+   },
+   {
+    "gloss": "the newest run's measured verdict",
+    "id": "latest-run",
+    "source": "verb:somacomarchy.forma/forma-probe:latestRun.verdict",
+    "type": "state"
+   },
+   {
+    "file": "widgets/latest-render.qml",
+    "id": "latest-render"
+   },
+   {
+    "file": "widgets/recent-runs.qml",
+    "id": "recent-runs"
+   }
   ]
  },
  "description": "the headless 3D engine for agents: scripts in, measured geometry out \u2014 every run receipted (SOM-DOC-11018)",

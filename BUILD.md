@@ -1377,3 +1377,97 @@ whole design.
   as every wave before (H9 — rig proof stated as rig
   proof). Suite tallies and the fresh-clone proof ride
   the ship commit.
+
+## Widgetized facts — v0.5.1 (2026-12-03, SOM-DOC-11054 §11)
+
+Founder (2026-12-03 ~05:27 PT): widgetize the panel —
+its facts as widgets, the render widget showing the
+picture itself in a module, and the previous inputs as a
+list widget. (Sequencing: this tranche was built while
+v0.5.0 was in flight in the same tree; it ships after it
+as 0.5.1, per the note f9d2b15 left for it.)
+
+```mermaid
+flowchart LR
+    PROBE["bin/forma-probe<br/>tessera / install / latestRun blocks"] --> DECL["chat-surface.json<br/>container.widgets (5)"]
+    DECL --> STRIP["container strip + board cards<br/>containerlib resolves, grades ride"]
+    PROBE --> W1["widgets/latest-render.qml<br/>the picture itself"]
+    PROBE --> W2["widgets/recent-runs.qml<br/>the list, read-only"]
+```
+
+DECLARATIONS (chat-surface.json `container.widgets`, the
+fleet grammar — W2's closed types, W4's source grammar,
+read by containerlib exactly as the board reads its own):
+
+- `lane` — state, `verb:somacomarchy.forma/forma-probe:tessera.state`.
+  Gloss: "Tessera lane state — whether the local model
+  can be talked to". The face is the lane's own word
+  (serving / unreachable-model / down).
+- `install` — state, `verb:...:install.state`. The face
+  is the 0.4.7 state word (absent / installing /
+  installed / failed) — a failed install reads "failed"
+  on the widget, the error line itself stays the
+  probe's/panel's.
+- `latest-run` — state, `verb:...:latestRun.verdict`.
+  The newest receipt's verdict sentence; no runs grades
+  absent, "none recorded" (W5).
+- `latest-render` — file form, `widgets/latest-render.qml`.
+- `recent-runs` — file form, `widgets/recent-runs.qml`.
+
+THE PROBE'S RUNS BLOCKS (additive): `latestRun`
+{stamp, at, subcommand, ok, ms, verdict, render, draw,
+script, receipt}, `recentRuns` (the same objects,
+newest first), `runsBound` (8). Read from every runs
+root the run lane writes — the runsDir setting's folder,
+the output root ~/Forma/runs, the state dir's runs/ —
+merged newest-first BY RECEIPT NAME (a stamp is its
+time; mtime scrambles same-tick writes and copies),
+deduped by name, so the blocks stay true across the
+runs-root move. The verdict sentence is the verdicts
+section's own; `script` is the run script's first line
+(80-char cap) read from the receipt's named script file;
+`render`/`draw` are the envelope's own fields, never a
+reconstructed path. An unparseable receipt is skipped.
+
+THE RENDER MODULE (founder's sharpening: "the widget
+can show the images in a module"): latest-render.qml is
+a content widget, not a face — card hosts render the
+picture itself. It polls the probe (its own tree's,
+resolved from the file's URL — the panel's seam) and
+shows latestRun's render (or draw) file in an Image,
+cache off, the run's stamp riding the source as the
+cache-bust, so a new run's picture replaces the old one
+in place. An image the host cannot load falls back to
+naming the file. Face hosts read its title/detail (the
+verdict line).
+
+THE LIST (founder's addition: "the previous inputs can
+be in a list widget to be rerun"): recent-runs.qml
+renders recentRuns as rows — time, verdict line, script
+summary, newest first — with the bound stated on its
+footer. READ-ONLY, named here and on the widget's own
+face: the widget language's list form (the W10 file
+form) carries no per-item action channel back to the
+panel, so no rerun action is declared and nothing in
+the file executes a run. Rerun belongs to the panel
+(the in-panel history list is a separate crew's build);
+if a per-item action form is ever specced into §11, the
+declaration gains the rerun as a REFERENCE to the
+panel's run act — never a widget-side execution.
+
+FIXTURES (tests/test_forma_widgets.py): the probe
+blocks (null on fresh state; newest-first; the
+output-root merge; the bound at 10 receipts; a failed
+run's verdict verbatim); the declarations through
+containerlib (shape clean, sources checked against this
+tree, file entries present); resolution against a
+fixture probe state through a fixture plugins dir (lane
+down in its own words, install failed reading "failed",
+the latest verdict on the face, no-run grading absent);
+and the rig (harness-kit drive, fixture tree copy with a
+stub probe): the render module's Image reaches Ready on
+a fixture PNG with the verdict as its detail, an
+unloadable render names its file, the list renders
+three rows newest-first with the failed run's row
+carrying its script summary. QML rendering on the
+founder's box stays UNVERIFIED, as every wave.

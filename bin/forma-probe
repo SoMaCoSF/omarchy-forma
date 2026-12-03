@@ -50,6 +50,13 @@
 #     raw material (SOM-DOC-11039, ST1/ST3/ST4/ST5) — this
 #     panel's own manifest version, its state dir's footprint,
 #     the records this surface has written, its last verdicts.
+#   - latestRun / recentRuns / runsBound (v0.4.10): the runs
+#     as data for the widget declarations — the newest
+#     receipt's verdict + its envelope-named render/draw
+#     file, and the bounded newest-first list behind it,
+#     read from every runs root the run lane writes (the
+#     runsDir setting's folder, the output root, the state
+#     dir's runs/).
 # The QML never invents state: a field this script could not
 # read stays null/false and the panel says so.
 #
@@ -375,6 +382,74 @@ if [[ -d $state_dir/runs ]]; then
   done < <(ls -t "$state_dir"/runs/*.receipt.json 2>/dev/null | head -n 3)
 fi
 
+# --- the runs as data (widgets, v0.4.10) -----------------------
+# latestRun + recentRuns for the widget declarations
+# (chat-surface.json container.widgets): the newest receipt's
+# verdict line and the envelope's own render/draw fields,
+# plus the bounded newest-first list behind the verdict.
+# Roots, in the run lane's own resolution order: the runsDir
+# setting's folder when it names one (a leading ~ expands),
+# the output root ~/Forma/runs when it stands, and the state
+# dir's runs/ — every root that exists is read and the
+# receipts merge newest-first BY RECEIPT NAME (a run's
+# stamp is its time, so the name order is the chronology —
+# mtime would scramble same-tick writes and copied
+# receipts), deduped by receipt name, so the blocks stay
+# true across the runs-root move. recentRuns is bounded at
+# RUNS_WIDGET_BOUND and the bound rides the output as
+# runsBound — a consumer never mistakes the list for the
+# whole history. A receipt jq cannot parse is skipped,
+# never fatal; the verdict sentence is the verdicts
+# section's own, so probe, State tab and widgets agree.
+RUNS_WIDGET_BOUND=8
+runs_roots=()
+runsdir_setting="$(printf '%s' "$settings" | jq -r '.runsDir // ""' 2>/dev/null)"
+if [[ -n $runsdir_setting ]]; then
+  case $runsdir_setting in
+    "~/"*) runs_roots+=("$HOME/${runsdir_setting#\~/}") ;;
+    *) runs_roots+=("$runsdir_setting") ;;
+  esac
+fi
+[[ -d $HOME/Forma/runs ]] && runs_roots+=("$HOME/Forma/runs")
+[[ -d $state_dir/runs ]] && runs_roots+=("$state_dir/runs")
+recent_runs='[]'
+runs_seen=""
+if (( ${#runs_roots[@]} > 0 )); then
+  while IFS= read -r rf; do
+    [[ -f $rf ]] || continue
+    rbase="$(basename "$rf")"
+    case " $runs_seen " in *" $rbase "*) continue ;; esac
+    runs_seen="$runs_seen $rbase"
+    stamp="${rbase%.receipt.json}"
+    at=""
+    if [[ $stamp =~ ^([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2}) ]]; then
+      at="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}"
+    fi
+    script_path="$(jq -r '.script // ""' "$rf" 2>/dev/null)"
+    script_summary=""
+    if [[ -n $script_path && -f $script_path ]]; then
+      script_summary="$(awk 'NF {print; exit}' "$script_path" 2>/dev/null | cut -c1-80)"
+    fi
+    entry="$(jq -c --arg stamp "$stamp" --arg at "$at" \
+      --arg summary "$script_summary" --arg receipt "$rf" '
+      {stamp: $stamp,
+       at: (if $at == "" then null else $at end),
+       subcommand: (.subcommand // null),
+       ok: (.ok // false), ms: (.ms // null),
+       verdict: ("run \(.subcommand // "?"): \(if .ok then "ok (\(.ms // 0) ms)" else "FAILED — \(.error // "forma run failed")" end)"),
+       render: (.render // null), draw: (.draw // null),
+       script: (if $summary == "" then null else $summary end),
+       receipt: $receipt}' "$rf" 2>/dev/null || echo '')"
+    [[ -n $entry ]] || continue
+    recent_runs="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$recent_runs")"
+  done < <(for root in "${runs_roots[@]}"; do
+             for f in "$root"/*.receipt.json; do
+               [[ -f $f ]] && printf '%s\t%s\n' "$(basename "$f")" "$f"
+             done
+           done | sort -r | head -n "$RUNS_WIDGET_BOUND" | cut -f2-)
+fi
+latest_run="$(jq -c 'if length > 0 then .[0] else null end' <<<"$recent_runs")"
+
 jq -n \
   --argjson installed "$installed" \
   --argjson pinInstalled "$pin_installed" \
@@ -422,6 +497,9 @@ jq -n \
   --argjson threadCount "${thread_count:-0}" \
   --argjson receiptCount "${receipt_count:-0}" \
   --argjson verdicts "$verdicts" \
+  --argjson latestRun "$latest_run" \
+  --argjson recentRuns "$recent_runs" \
+  --argjson runsBound "$RUNS_WIDGET_BOUND" \
   --arg tessStateWord "$tess_state_word" \
   --argjson tessPort "$tess_port" \
   --argjson tessLog "$tess_log" \
@@ -462,4 +540,7 @@ jq -n \
                           kernelFailure: $fpKernelFailure,
                           kernelSrc: $fpKernelSrc}},
     records: {chatThread: $threadCount, runReceipts: $receiptCount},
-    verdicts: $verdicts}'
+    verdicts: $verdicts,
+    latestRun: $latestRun,
+    recentRuns: $recentRuns,
+    runsBound: $runsBound}'
