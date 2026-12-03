@@ -1051,6 +1051,25 @@ Item {
                 wrapMode: Text.Wrap
               }
 
+              Text {
+                Layout.fillWidth: true
+                text: probe.tessera
+                  ? (probe.tesseraServing
+                    ? "Tessera lane: serving"
+                      + (probe.tesseraModel
+                        ? "  ·  model " + probe.tesseraModel : "")
+                    : "Tessera lane: down — " + probe.tesseraReason
+                      + ". Every send checks the lane first "
+                      + "(GET /health) and refuses while it is "
+                      + "down; raise it from the Conversation "
+                      + "panel's serve state.")
+                  : "Tessera lane: not probed yet — every send checks it first (GET /health) and refuses while it is down."
+                color: probe.tesseraServing
+                  ? Color.foreground : Qt.darker(Color.foreground, 1.5)
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
               ListView {
                 id: chatView
                 Layout.fillWidth: true
@@ -1261,7 +1280,7 @@ Item {
                 Layout.fillWidth: true
                 text: "Thread-aware: each ask sends the last " + root.chatHistoryDepth
                   + " exchanges plus this surface's state. The thread is this surface's own log ("
-                  + root.chatThread.length + " records), keyed surface: forma. If the model does not answer, the error names the Tessera panel — this panel starts no server."
+                  + root.chatThread.length + " records), keyed surface: forma. Each send checks the Tessera lane first (GET /health): a down lane refuses with its named state and the Conversation panel route that raises it — this panel starts no server."
                 color: Qt.darker(Color.foreground, 1.5)
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap

@@ -51,13 +51,22 @@ REPLY_WITH_PROPOSALS = """Here is a flange variant and the next steps.
 
 class FakeTessera(BaseHTTPRequestHandler):
     bodies = []
+    gets = []
     reply_text = "plain answer"
+    health_status = 200
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
-        if self.path == "/v1/models":
+        FakeTessera.gets.append(self.path)
+        if self.path == "/health":
+            if FakeTessera.health_status == 200:
+                self._send_json({"status": "ok"})
+            else:
+                self.send_response(FakeTessera.health_status)
+                self.end_headers()
+        elif self.path == "/v1/models":
             self._send_json({"data": [{"id": "fake-model-1"}]})
         else:
             self.send_response(404)
@@ -267,6 +276,8 @@ class AskTests(ChatEnvCase):
         super().setUp()
         self.install_ok()
         FakeTessera.bodies = []
+        FakeTessera.gets = []
+        FakeTessera.health_status = 200
         FakeTessera.reply_text = REPLY_WITH_PROPOSALS
         self.server = ThreadingHTTPServer(("127.0.0.1", 0),
                                           FakeTessera)
@@ -282,6 +293,37 @@ class AskTests(ChatEnvCase):
 
     def ask(self, message, script="flange = box(4, 2, 0.4)"):
         return self.chat_events("ask", "--script", script, message)
+
+    def probe(self):
+        out = self.sh(os.path.join(BIN, "forma-probe"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_health_check_first_and_lane_block_rides_turn(self):
+        events = self.ask("make the flange stronger")
+        # The health check was the lane's first inbound call.
+        self.assertEqual(FakeTessera.gets[0], "/health")
+        lane = {"state": "serving", "port": self.port,
+                "model": "fake-model-1", "reason": None,
+                "remedy": None}
+        self.assertEqual(events[0]["event"], "meta")
+        self.assertEqual(events[0]["tessera"], lane)
+        self.assertEqual(events[-1]["event"], "done")
+        self.assertEqual(events[-1]["tessera"], lane)
+        # The persisted record carries the same block.
+        with open(os.path.join(self.state_dir,
+                               "chat-thread.jsonl")) as fh:
+            record = json.loads(fh.readline())
+        self.assertEqual(record["body"]["tessera"], lane)
+
+    def test_probe_and_chat_agree_when_serving(self):
+        events = self.ask("anyone there")
+        chat_lane = events[0]["tessera"]
+        probe_lane = self.probe()["tessera"]
+        self.assertEqual(probe_lane["state"], chat_lane["state"])
+        self.assertEqual(probe_lane["model"], chat_lane["model"])
+        self.assertEqual(probe_lane["reason"], chat_lane["reason"])
+        self.assertEqual(probe_lane["port"], chat_lane["port"])
 
     def test_ask_carries_surface_context_and_history(self):
         events = self.ask("make the flange stronger",
@@ -407,20 +449,89 @@ class ProposalActionTests(ChatEnvCase):
 
 
 class ServerDownTests(ChatEnvCase):
-    def test_no_server_one_honest_error(self):
-        # No port file (fallback 8080) and nothing answering.
+    def probe(self):
+        out = self.sh(os.path.join(BIN, "forma-probe"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_no_server_lane_not_standing(self):
+        # No port file (fallback 8080) and nothing answering:
+        # the lane is not standing, and the refusal says so.
         events = self.chat_events("ask", "anyone there")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["event"], "error")
-        self.assertIn("Tessera panel", events[0]["message"])
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "down")
+        self.assertTrue(lane["reason"].startswith(
+            "lane not standing"), lane)
+        self.assertIn("Tessera lane is down", events[0]["message"])
+        self.assertIn("Conversation panel", events[0]["message"])
+        # A refused ask writes no thread record.
+        self.assertEqual(self.thread_items(), [])
 
-    def test_dead_port_one_honest_error(self):
+    def test_dead_port_no_serve_process(self):
         with open(os.path.join(self.tess_dir, "port"), "w") as fh:
             fh.write("1")
         events = self.chat_events("ask", "anyone there")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["event"], "error")
-        self.assertIn("Tessera panel", events[0]["message"])
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "down")
+        self.assertTrue(lane["reason"].startswith(
+            "no serve process"), lane)
+        self.assertIn("Conversation panel", events[0]["message"])
+
+    def test_probe_and_chat_agree_when_down(self):
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write("1")
+        events = self.chat_events("ask", "anyone there")
+        chat_lane = events[0]["tessera"]
+        probe_lane = self.probe()["tessera"]
+        # Verdict-word parity: same state, same reason, verbatim.
+        self.assertEqual(probe_lane["state"], chat_lane["state"])
+        self.assertEqual(probe_lane["reason"], chat_lane["reason"])
+        self.assertEqual(probe_lane["remedy"], chat_lane["remedy"])
+        self.assertEqual(probe_lane["port"], chat_lane["port"])
+
+
+class HealthFailingTests(ChatEnvCase):
+    """The lane answers TCP but /health fails: the ask must
+    refuse on the health check alone — zero model calls."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_ok()
+        FakeTessera.bodies = []
+        FakeTessera.gets = []
+        FakeTessera.health_status = 500
+        FakeTessera.reply_text = REPLY_WITH_PROPOSALS
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                          FakeTessera)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+        with open(os.path.join(self.tess_dir, "port"), "w") as fh:
+            fh.write(str(self.port))
+
+    def tearDown(self):
+        FakeTessera.health_status = 200
+        self.server.shutdown()
+        super().tearDown()
+
+    def test_health_failure_refuses_before_any_model_call(self):
+        events = self.chat_events("ask", "anyone there")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        lane = events[0]["tessera"]
+        self.assertEqual(lane["state"], "down")
+        self.assertIn("health not answering", lane["reason"])
+        self.assertIn("HTTP 500", lane["reason"])
+        self.assertIn("Conversation panel", events[0]["message"])
+        # Zero model calls: no POST, and /v1/models never read —
+        # the health check was the only inbound call.
+        self.assertEqual(FakeTessera.bodies, [])
+        self.assertEqual(FakeTessera.gets, ["/health"])
+        self.assertEqual(self.thread_items(), [])
 
 
 class ThreadToleranceTests(ChatEnvCase):

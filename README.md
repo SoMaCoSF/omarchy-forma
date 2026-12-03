@@ -9,7 +9,7 @@ omarchy plugin add https://github.com/SoMaCoSF/omarchy-forma --enable
 ```
 
 - **Plugin:** `somacomarchy.forma`
-- **Version:** 0.4.1
+- **Version:** 0.4.2
 - **Status:** built
 
 QML rendering is unverified until a device install; the panel logic is covered by the test suites in `tests/`, run green from this repo against a fake toolchain. The panel’s first Install runs the pin-verified cargo build of forma itself on your machine.
@@ -91,7 +91,15 @@ headless-Blender stack.
   design card toward the headless Blender lane) execute only
   on your tap, through this plugin's own verbs. Geometry
   proposals never execute here; the card states what the
-  Blender lane would invoke.
+  Blender lane would invoke. Before any ask, the chat checks
+  its connection to the Tessera serving lane FIRST — one
+  `GET /health` on the serve port, the fleet's probe
+  contract — and a down lane refuses the send with its named
+  state (lane not standing / no serve process / health not
+  answering) and the route that raises it: the Conversation
+  panel, whose serve state starts the Tessera server. The
+  probe reports the same lane block in the same words, so
+  probe, chat and panel never disagree.
 - **Organized in tabs (SOM-DOC-11039).** Server (the engine:
   install, forma-server, server settings), Script (the editor
   and runs), Chat (the chat call and its settings), State

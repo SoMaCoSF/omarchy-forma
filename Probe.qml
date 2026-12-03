@@ -97,6 +97,20 @@ Item {
   readonly property bool tesseraPresent: !!(tesseraLane
     && (tesseraLane.binary || tesseraLane.plugin))
 
+  // The Tessera serving lane's CONNECTION health (the probe's
+  // tessera block): the same GET /health check bin/forma-chat
+  // runs FIRST before any ask, in the same words — state
+  // "serving" (with the model the lane reports) or "down"
+  // with the reason. Null until the first probe lands.
+  readonly property var tessera: status && status.tessera ? status.tessera : null
+  readonly property string tesseraState: tessera && tessera.state
+    ? String(tessera.state) : ""
+  readonly property bool tesseraServing: tesseraState === "serving"
+  readonly property string tesseraModel: tessera && tessera.model
+    ? String(tessera.model) : ""
+  readonly property string tesseraReason: tessera && tessera.reason
+    ? String(tessera.reason) : ""
+
   // This panel's settings, as persisted by bin/forma-state
   // (defaults merged there). Null until the first probe lands;
   // the panel falls back to the documented defaults meanwhile.

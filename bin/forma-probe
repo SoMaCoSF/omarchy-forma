@@ -12,6 +12,14 @@
 #     so standing is receipt + binary, never a live poll.
 #   - server: bin/forma-server-ctl status (pidfile + GET
 #     /health on loopback).
+#   - tessera: the serving lane's CONNECTION health — the
+#     same check bin/forma-chat runs FIRST before any ask
+#     (founder order, 2026-12-03): one GET /health on the
+#     bound conversation's serve port (the tessera state
+#     dir's port file, 8080 when absent) = success, the model
+#     from GET /v1/models after health answers. The block's
+#     state/reason words are forma-chat's, so probe, chat and
+#     panel never disagree.
 #   - gpu: nvidia-smi and nvcc presence, and the Tessera lane's
 #     presence (the tesserax binary and the somacomarchy.tessera
 #     plugin). This is a STATUS read only: forma is a zero-GPU
@@ -44,7 +52,7 @@ here="$(dirname "$0")"
 tessera_home="${TESSERA_HOME:-$HOME}"
 tessera_bin="$tessera_home/.local/bin/tesserax"
 tessera_plugin="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/somacomarchy.tessera"
-tessera_state="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tessera"
+tessera_state="${TESSERA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tessera}"
 
 if ! command -v jq >/dev/null 2>&1; then
   printf '{"error":"jq not found on PATH","install":{"installed":false},"server":{"running":false},"settings":null}\n'
@@ -88,6 +96,45 @@ fi
 kernel_pin_current=false
 if [[ $kernel_installed == true && $kernel_pin_installed != "null" ]]; then
   [[ $(printf '%s' "$kernel_pin_installed" | jq -r '.') == "$KERNEL_PIN" ]] && kernel_pin_current=true
+fi
+
+# --- tessera serving lane (connection health) -----------------
+# The same contract bin/forma-chat enforces FIRST, in the same
+# words: port from the tessera state dir's port file (8080 when
+# absent), one GET /health, success = HTTP 200; the model is
+# read only after health answers.
+tess_port=8080
+tess_port_recorded=false
+if [[ -f $tessera_state/port ]]; then
+  tess_p="$(cat "$tessera_state/port" 2>/dev/null)"
+  [[ $tess_p =~ ^[0-9]+$ ]] && tess_port=$tess_p
+  tess_port_recorded=true
+fi
+tess_state_word="down"
+tess_model=null
+tess_reason=""
+tess_remedy=""
+health_out="$(curl -s -m 2 -w $'\n%{http_code}' "http://127.0.0.1:$tess_port/health" 2>/dev/null)"
+health_rc=$?
+health_code="${health_out##*$'\n'}"
+if [[ $health_rc -eq 0 && $health_code == "200" ]]; then
+  tess_state_word="serving"
+  models_out="$(curl -sf -m 2 "http://127.0.0.1:$tess_port/v1/models" 2>/dev/null || echo '')"
+  if [[ -n $models_out ]]; then
+    tess_m="$(printf '%s' "$models_out" | jq -r '.data[0].id // empty' 2>/dev/null || echo '')"
+    [[ -n $tess_m ]] && tess_model="$(jq -cn --arg v "$tess_m" '$v')"
+  fi
+else
+  if [[ $health_rc -eq 7 && $tess_port_recorded == false ]]; then
+    tess_reason="lane not standing: no serve port is recorded in the Tessera state dir, and no serve process answers on port $tess_port"
+  elif [[ $health_rc -eq 7 ]]; then
+    tess_reason="no serve process: GET /health on port $tess_port was refused — the Tessera server is not running"
+  elif [[ $health_rc -eq 28 ]]; then
+    tess_reason="health not answering: GET /health on port $tess_port timed out"
+  else
+    tess_reason="health not answering: GET /health on port $tess_port answered HTTP ${health_code:-000}"
+  fi
+  tess_remedy="raise the lane from the Conversation panel — its serve state starts the Tessera server — then send again"
 fi
 
 # --- server --------------------------------------------------
@@ -216,7 +263,15 @@ jq -n \
   --argjson threadCount "${thread_count:-0}" \
   --argjson receiptCount "${receipt_count:-0}" \
   --argjson verdicts "$verdicts" \
-  '{install: {installed: $installed, pin: $pinInstalled,
+  --arg tessStateWord "$tess_state_word" \
+  --argjson tessPort "$tess_port" \
+  --argjson tessModel "$tess_model" \
+  --argjson tessReason "$(jq -cn --arg v "$tess_reason" 'if $v == "" then null else $v end' 2>/dev/null || echo null)" \
+  --argjson tessRemedy "$(jq -cn --arg v "$tess_remedy" 'if $v == "" then null else $v end' 2>/dev/null || echo null)" \
+  '{tessera: {state: $tessStateWord, port: $tessPort,
+              model: $tessModel, reason: $tessReason,
+              remedy: $tessRemedy},
+    install: {installed: $installed, pin: $pinInstalled,
               pinTarget: $pinTarget, pinCurrent: $pinCurrent,
               version: $version, builtAt: $builtAt, binDir: $binDir},
     kernel: {installed: $kernelInstalled, pin: $kernelPinInstalled,

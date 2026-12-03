@@ -238,6 +238,22 @@ class ProbeTests(EnvCase):
         self.assertEqual(p["install"]["version"], "forma 0.4.0")
         self.assertIsNotNone(p["install"]["builtAt"])
 
+    def test_probe_tessera_lane_not_standing(self):
+        # An empty Tessera state dir: no serve port recorded
+        # and nothing answering on the fallback port — the
+        # lane block names the state in forma-chat's words.
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(self.env)
+            env["TESSERA_STATE_DIR"] = os.path.join(root, "tess")
+            p = self.probe(env=env)
+        lane = p["tessera"]
+        self.assertEqual(lane["state"], "down")
+        self.assertEqual(lane["port"], 8080)
+        self.assertIsNone(lane["model"])
+        self.assertTrue(lane["reason"].startswith(
+            "lane not standing"), lane)
+        self.assertIn("Conversation panel", lane["remedy"])
+
     def test_probe_stale_pin_flagged(self):
         self.install_ok()
         receipt_path = os.path.join(self.state_dir, "install.json")

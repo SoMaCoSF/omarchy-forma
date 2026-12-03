@@ -630,3 +630,65 @@ name (`--geometry`).
 - Real Blender assembly: UNVERIFIED here — it is the
   founder's box exercise, the test this lane was shipped
   for. QML rendering: untouched, still the box's grade.
+
+## Tessera health check first — v0.4.2 (2026-12-03)
+
+Founder order (2026-12-03 ~03:52 PT): "forma needs to do
+its connection health check to tessera first." Before this
+build, forma-chat discovered a dead lane by failing to fetch
+a model — the lane's state was inferred from a downstream
+symptom, and the probe reported only the Tessera lane's
+*presence* (binary / plugin / state dir), never its serving
+health. Now the check is explicit, first, and shared:
+
+- **The contract.** One `GET /health` on the bound
+  conversation's serve port (the tessera state dir's port
+  file, 8080 when absent); success = HTTP 200 — the fleet's
+  probe contract, the one conversation-probe runs and
+  preflight 0.4.1 tightened to. The model is read
+  (`GET /v1/models`) only after health answers.
+- **One lane block, three carriers, same words.**
+  `{"state": "serving" | "down", "port", "model", "reason",
+  "remedy"}` — emitted by `bin/forma-chat` (as
+  `tessera_lane()`), by `bin/forma-probe` (the new top-level
+  `tessera` block), and rendered by the panel from the probe
+  (Probe.qml views + a Chat-tab lane line). Down reasons are
+  a closed set: `lane not standing: …` (no port recorded,
+  nothing answers), `no serve process: …` (port recorded,
+  connection refused), `health not answering: …` (timeout or
+  a non-200 answer). The remedy names the route that raises
+  the lane: the Conversation panel, whose serve state starts
+  the Tessera server.
+- **The ask path.** `forma-chat ask` runs the check before
+  any turn is attempted — one check per send act, no retry.
+  Down refuses: a single error event carrying the lane block
+  and the message "forma-chat: the Tessera lane is down —
+  <reason>. Raise it from the Conversation panel: its serve
+  state starts the Tessera server, then send again." No
+  model call is attempted and no thread record is written.
+  Serving proceeds as before, with the lane block riding the
+  meta and done events and the persisted thread record. A
+  lane that answers health but reports no model refuses
+  separately, naming that state. The panel's Chat-tab send
+  path is this same verb, so the panel inherits the check;
+  the fleet CLI's forma paths call forma-chat and inherit
+  it too — no second check was forked anywhere.
+- **Probe seam found by the parity fixture:** the probe's
+  first port-file read used bash `read`, which reports
+  failure on a port file with no trailing newline and reset
+  the port to 8080 — probe and chat disagreed on the port
+  until the read became a plain `cat` + numeric guard. The
+  parity tests now assert state, reason, remedy and port
+  equal between probe and chat, serving and down.
+
+**Grades, honestly.**
+- Suite: chat tests gain the health-first ordering (the
+  lane's first inbound call is `/health`), the lane block on
+  meta/done/record, serving parity, down parity verbatim,
+  and the health-failing lane (HTTP 500) refusing with zero
+  model calls — no POST, `/v1/models` never read. Probe
+  tests gain the not-standing block. Full-suite tally in
+  the ship record.
+- QML rendering: UNVERIFIED until the founder's box, as
+  every wave before this one. The panel change is one
+  status line over the probe's block.
